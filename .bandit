@@ -1,0 +1,9 @@
+# Bandit configuration (bandit -r . --ini .bandit)
+#
+# B105 (hardcoded_password_string) is skipped: it fires on the word "token",
+# which in this code base names a PLACEHOLDER TYPE (e.g. token = "queue" in
+# ${queue_<base64 name>}), never a credential. No credentials are stored in
+# code: Git tokens live in AWS Secrets Manager and are created empty.
+[bandit]
+exclude = ./lambdas/contact-flow-exporter/src/tests,./lambdas/contact-flow-importer/src/tests,./infra/scripts/test_promote.py,./infra/build,./infra/source/.terraform,./infra/destination/.terraform,./infra/pipeline/.terraform
+skips = B105

@@ -1,0 +1,2 @@
+Placeholder Lambda package for the offline Terraform plan tests.
+The tests only hash this file (filebase64sha256); nothing is deployed.

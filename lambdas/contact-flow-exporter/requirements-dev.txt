@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest==9.2.0
+moto[s3,secretsmanager]==5.0.28

@@ -1,0 +1,51 @@
+# SOURCE stack. Copy to terraform.tfvars (git-ignored) and adjust. Nothing
+# here is an account ID, ARN or secret - those are derived or supplied
+# out-of-band.
+
+aws_region  = "us-east-1"
+name_prefix = "connect-flows"
+source_env  = "dev01"
+
+# Connect instance aliases are globally unique: add a short suffix of your own.
+connect_instance_alias_suffix = "sandbox1"
+
+# Optional guard against applying to the wrong account:
+# allowed_account_ids = ["<12-digit account id>"]
+
+# Destination stack in ANOTHER account? List its account ID so its importer
+# role may read/archive exports (bucket policy). Not needed for same account.
+# destination_account_ids = ["<destination account id>"]
+# destination_name_prefix = "connect-flows"   # only if the destination uses a different name_prefix
+
+# Use an existing instance instead of creating one:
+# create_connect_instance    = false
+# source_connect_instance_id = "<uuid>"
+
+# Test-account convenience (keep the default in shared accounts):
+force_destroy_buckets = true
+
+# Trigger
+enable_export_event_rule = true
+create_cloudtrail        = false # set true only if the account has no trail
+
+# Git publishing (secret is created empty; set its value afterwards):
+# bitbucket = {
+#   enabled  = true
+#   base_url = "https://bitbucket.example.com"
+#   project  = "CONNECT"
+#   repo     = "connect-flows"
+#   branch   = "main"
+# }
+
+# Landing-zone specifics:
+# permissions_boundary_arn = "arn:aws:iam::<account>:policy/<boundary>"
+# vpc_subnet_ids           = ["subnet-..."]
+# vpc_security_group_ids   = ["sg-..."]
+# https_proxy              = "http://proxy.example.com:8080"
+# kms_key_arn              = "arn:aws:kms:<region>:<account>:key/<id>"
+
+# AWS-native Git: the exporter also commits every export to a CodeCommit repository
+# (independent of Bitbucket; no secrets - the exporter's IAM role is the credential).
+# enable_codecommit = true
+# repo_name         = "connect-flows-flows"   # default <name_prefix>-flows
+# repo_branch       = "main"

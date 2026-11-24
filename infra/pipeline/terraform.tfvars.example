@@ -1,0 +1,43 @@
+# PIPELINE stack. Copy to terraform.tfvars (git-ignored) and adjust. Deploy it in
+# the account that holds the CodeCommit repository (the source account).
+
+aws_region  = "us-east-1"
+name_prefix = "connect-flows"
+source_env  = "dev01" # must equal the source stack's source_env
+
+# From the source stack's `repo_name` output:
+repository_name = "connect-flows-flows"
+
+# One pipeline per target environment. The destination stack prints a matching
+# entry in its `promotion_settings` output; everything else is derived.
+environments = {
+  test01 = {
+    account_id       = "<test account id>"
+    region           = "us-east-1"
+    require_approval = false # fine for a test environment
+  }
+  # staging = {
+  #   account_id = "<staging account id>"
+  #   region     = "us-east-1"
+  # }
+  # prod = {
+  #   account_id = "<prod account id>"
+  #   region     = "us-east-1"  # approval is on by default
+  # }
+}
+
+# Optional: notify approvers
+# approval_notification_topic_arn = "arn:aws:sns:<region>:<account>:<topic>"
+
+# Optional guard against applying to the wrong account:
+# allowed_account_ids = ["<12-digit account id>"]
+
+# Encryption: by default the stack creates a customer-managed KMS key for build logs,
+# CodeBuild and the artifact store. To use your own key instead (its key policy must
+# allow logs.<region>.amazonaws.com, see infra/README.md):
+# kms_key_arn = "arn:aws:kms:<region>:<account>:key/<key id>"
+# or AWS-managed keys only:
+# create_kms_key = false
+
+# Test-account convenience:
+# force_destroy_buckets = true
