@@ -1,0 +1,9 @@
+# Runtime dependencies - bundled into the Lambda ZIP.
+# boto3/botocore MUST be bundled: the CAMPAIGN flow type, module Settings /
+# ExternalInvocationConfiguration and the Data Table APIs only exist in
+# recent botocore models, newer than the Lambda runtime's built-in SDK.
+boto3==1.43.121
+botocore==1.43.121
+# dulwich is dual-licensed "Apache-2.0 OR GPL-2.0-or-later"; used under Apache-2.0.
+dulwich==1.2.21
+urllib3==2.8.0

@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="960" viewBox="0 0 1500 960" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#232f3e"/></marker></defs>
+<rect width="1500" height="960" fill="#ffffff"/>
+<text x="750.0" y="34" font-size="24" font-weight="700" text-anchor="middle" fill="#16191f">Amazon Connect flow / module / view promotion — architecture</text>
+<text x="750.0" y="56" font-size="13" text-anchor="middle" fill="#414d5c">Two independent Terraform stacks (infra/source, infra/destination) linked only by the export bucket — same or different account / region</text>
+<rect x="30" y="80" width="620" height="650" rx="10" fill="#007AA6" fill-opacity="0.05" stroke="#007AA6" stroke-width="2" stroke-dasharray="10 6"/>
+<text x="46" y="108" font-size="17" font-weight="700" fill="#007AA6">SOURCE STACK  ·  infra/source</text>
+<text x="46" y="126" font-size="12" fill="#414d5c">Account A · Region A  —  owns the export bucket</text>
+<rect x="60" y="130" width="240" height="112" rx="6" fill="#fff" stroke="#007AA6" stroke-width="2"/>
+<rect x="60" y="130" width="8" height="112" rx="3" fill="#007AA6"/>
+<text x="80" y="154" font-size="14" font-weight="700" fill="#16191f">Connect — SOURCE</text>
+<text x="80" y="174" font-size="12" fill="#414d5c">flows · modules · views</text>
+<text x="80" y="190" font-size="12" fill="#414d5c">single: create / edit / publish</text>
+<text x="80" y="206" font-size="12" fill="#414d5c">bulk: publish rd-flow-bulk,</text>
+<text x="80" y="222" font-size="12" fill="#414d5c">rd-module-bulk, rd-view-bulk</text>
+<rect x="60" y="290" width="240" height="62" rx="6" fill="#fff" stroke="#8C4FFF" stroke-width="2"/>
+<rect x="60" y="290" width="8" height="62" rx="3" fill="#8C4FFF"/>
+<text x="80" y="314" font-size="14" font-weight="700" fill="#16191f">AWS CloudTrail</text>
+<text x="80" y="334" font-size="12" fill="#414d5c">management events trail</text>
+<rect x="60" y="400" width="240" height="92" rx="6" fill="#fff" stroke="#E7157B" stroke-width="2"/>
+<rect x="60" y="400" width="8" height="92" rx="3" fill="#E7157B"/>
+<text x="80" y="424" font-size="14" font-weight="700" fill="#16191f">Amazon EventBridge rule</text>
+<text x="80" y="444" font-size="12" fill="#414d5c">Create/Update flow, module, view</text>
+<text x="80" y="460" font-size="12" fill="#414d5c">scoped to the SOURCE instance only</text>
+<text x="80" y="476" font-size="12" fill="#414d5c">ignores rejected calls (errorCode)</text>
+<rect x="360" y="380" width="260" height="120" rx="6" fill="#fff" stroke="#ED7100" stroke-width="2"/>
+<rect x="360" y="380" width="8" height="120" rx="3" fill="#ED7100"/>
+<text x="380" y="404" font-size="14" font-weight="700" fill="#16191f">Exporter Lambda</text>
+<text x="380" y="424" font-size="12" fill="#414d5c">Describe* the resource (read-only)</text>
+<text x="380" y="440" font-size="12" fill="#414d5c">rewrite refs -&gt; ${type_name} tokens</text>
+<text x="380" y="456" font-size="12" fill="#414d5c">bulk export on rd-*-bulk trigger names</text>
+<text x="380" y="472" font-size="12" fill="#414d5c">optional: push templates to Git</text>
+<rect x="420" y="130" width="200" height="92" rx="6" fill="#fff" stroke="#DD344C" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="420" y="130" width="8" height="92" rx="3" fill="#DD344C"/>
+<text x="440" y="154" font-size="14" font-weight="700" fill="#16191f">Secrets Manager</text>
+<text x="440" y="174" font-size="12" fill="#414d5c">Bitbucket token (optional,</text>
+<text x="440" y="190" font-size="12" fill="#414d5c">created empty, set out-of-band)</text>
+<rect x="360" y="530" width="120" height="54" rx="6" fill="#fff" stroke="#E7157B" stroke-width="2"/>
+<rect x="360" y="530" width="8" height="54" rx="3" fill="#E7157B"/>
+<text x="380" y="554" font-size="13" font-weight="700" fill="#16191f">SQS DLQ</text>
+<text x="380" y="574" font-size="12" fill="#414d5c">failed async calls</text>
+<rect x="500" y="530" width="120" height="54" rx="6" fill="#fff" stroke="#8C4FFF" stroke-width="2"/>
+<rect x="500" y="530" width="8" height="54" rx="3" fill="#8C4FFF"/>
+<text x="520" y="554" font-size="13" font-weight="700" fill="#16191f">CloudWatch</text>
+<text x="520" y="574" font-size="12" fill="#414d5c">logs, 30 days</text>
+<rect x="360" y="618" width="260" height="96" rx="6" fill="#fff" stroke="#3F8624" stroke-width="2"/>
+<rect x="360" y="618" width="8" height="96" rx="3" fill="#3F8624"/>
+<text x="380" y="642" font-size="14" font-weight="700" fill="#16191f">S3 export bucket</text>
+<text x="380" y="660" font-size="11.5" fill="#414d5c">connect-exports/&lt;folder&gt;/&lt;env&gt;/&lt;instance&gt;/</text>
+<text x="380" y="674" font-size="11.5" fill="#414d5c">archive/</text>
+<text x="380" y="688" font-size="11.5" fill="#414d5c">connect-flow-promotion/flow-mappings/</text>
+<text x="380" y="702" font-size="11.5" fill="#414d5c">private · versioned · SSE-S3 · TLS-only</text>
+<rect x="850" y="80" width="620" height="650" rx="10" fill="#007AA6" fill-opacity="0.05" stroke="#007AA6" stroke-width="2" stroke-dasharray="10 6"/>
+<text x="866" y="108" font-size="17" font-weight="700" fill="#007AA6">DESTINATION STACK  ·  infra/destination</text>
+<text x="866" y="126" font-size="12" fill="#414d5c">Account B · Region B  —  reads the bucket by name</text>
+<rect x="880" y="130" width="270" height="150" rx="6" fill="#fff" stroke="#E7157B" stroke-width="2"/>
+<rect x="880" y="130" width="8" height="150" rx="3" fill="#E7157B"/>
+<text x="900" y="154" font-size="14" font-weight="700" fill="#16191f">Import triggers (any one)</text>
+<text x="900" y="174" font-size="12" fill="#414d5c">single: invoke {flow_names:[...]}</text>
+<text x="900" y="190" font-size="12" fill="#414d5c">bulk: invoke {action:batch_import}</text>
+<text x="900" y="206" font-size="12" fill="#414d5c">schedule: EventBridge rate(...)</text>
+<text x="900" y="222" font-size="12" fill="#414d5c">auto: S3 event on each new export</text>
+<text x="900" y="238" font-size="12" fill="#414d5c">   (same account + region only)</text>
+<rect x="880" y="340" width="270" height="150" rx="6" fill="#fff" stroke="#ED7100" stroke-width="2"/>
+<rect x="880" y="340" width="8" height="150" rx="3" fill="#ED7100"/>
+<text x="900" y="364" font-size="14" font-weight="700" fill="#16191f">Importer Lambda</text>
+<text x="900" y="384" font-size="12" fill="#414d5c">1 order by dependencies</text>
+<text x="900" y="400" font-size="12" fill="#414d5c">2 create stubs for missing targets</text>
+<text x="900" y="416" font-size="12" fill="#414d5c">3 resolve tokens -&gt; target ARNs/IDs</text>
+<text x="900" y="432" font-size="12" fill="#414d5c">4 create / update, up to 5 passes</text>
+<text x="900" y="448" font-size="12" fill="#414d5c">5 archive successes, notify, keep</text>
+<text x="900" y="464" font-size="12" fill="#414d5c">   failures for the next run</text>
+<rect x="880" y="530" width="120" height="54" rx="6" fill="#fff" stroke="#E7157B" stroke-width="2"/>
+<rect x="880" y="530" width="8" height="54" rx="3" fill="#E7157B"/>
+<text x="900" y="554" font-size="13" font-weight="700" fill="#16191f">SQS DLQ</text>
+<text x="900" y="574" font-size="12" fill="#414d5c">failed async calls</text>
+<rect x="1010" y="530" width="140" height="54" rx="6" fill="#fff" stroke="#8C4FFF" stroke-width="2"/>
+<rect x="1010" y="530" width="8" height="54" rx="3" fill="#8C4FFF"/>
+<text x="1030" y="554" font-size="13" font-weight="700" fill="#16191f">CloudWatch</text>
+<text x="1030" y="574" font-size="12" fill="#414d5c">logs, 30-day retention</text>
+<rect x="1250" y="130" width="205" height="80" rx="6" fill="#fff" stroke="#E7157B" stroke-width="2"/>
+<rect x="1250" y="130" width="8" height="80" rx="3" fill="#E7157B"/>
+<text x="1270" y="154" font-size="14" font-weight="700" fill="#16191f">Amazon SNS</text>
+<text x="1270" y="174" font-size="12" fill="#414d5c">import summary -&gt; email</text>
+<text x="1270" y="190" font-size="12" fill="#414d5c">(optional subscribers)</text>
+<rect x="1250" y="240" width="205" height="94" rx="6" fill="#fff" stroke="#3F8624" stroke-width="2"/>
+<rect x="1250" y="240" width="8" height="94" rx="3" fill="#3F8624"/>
+<text x="1270" y="264" font-size="14" font-weight="700" fill="#16191f">Mapping store</text>
+<text x="1270" y="284" font-size="12" fill="#414d5c">SSM Parameter Store (default)</text>
+<text x="1270" y="300" font-size="12" fill="#414d5c">DynamoDB · Connect data table</text>
+<text x="1270" y="316" font-size="12" fill="#414d5c">· S3 (overrides, lookups)</text>
+<rect x="1250" y="370" width="205" height="100" rx="6" fill="#fff" stroke="#007AA6" stroke-width="2"/>
+<rect x="1250" y="370" width="8" height="100" rx="3" fill="#007AA6"/>
+<text x="1270" y="394" font-size="14" font-weight="700" fill="#16191f">Connect — TARGET</text>
+<text x="1270" y="414" font-size="12" fill="#414d5c">flows · modules · views</text>
+<text x="1270" y="430" font-size="12" fill="#414d5c">created / updated by the</text>
+<text x="1270" y="446" font-size="12" fill="#414d5c">importer (this instance only)</text>
+<rect x="880" y="620" width="575" height="94" rx="6" fill="#fff" stroke="#DD344C" stroke-width="2"/>
+<rect x="880" y="620" width="8" height="94" rx="3" fill="#DD344C"/>
+<text x="900" y="644" font-size="14" font-weight="700" fill="#16191f">Least privilege &amp; isolation</text>
+<text x="900" y="664" font-size="12" fill="#414d5c">Exporter: read-only on the SOURCE instance. Importer: write on the TARGET instance only.</text>
+<text x="900" y="680" font-size="12" fill="#414d5c">Cross-account: the source bucket policy admits only &lt;prefix&gt;-*-flow-importer-role of the</text>
+<text x="900" y="696" font-size="12" fill="#414d5c">listed account(s) (ArnLike aws:PrincipalArn); the importer's IAM policy grants the same S3 actions.</text>
+<rect x="662" y="100" width="176" height="150" rx="8" fill="#fff8e1" stroke="#f0ad00" stroke-width="1.5"/>
+<text x="750" y="122" font-size="12" text-anchor="middle" fill="#5b4a00" font-weight="700">Only link between</text>
+<text x="750" y="140" font-size="12" text-anchor="middle" fill="#5b4a00" font-weight="700">the stacks:</text>
+<text x="750" y="158" font-size="12" text-anchor="middle" fill="#5b4a00" font-weight="700">the export bucket</text>
+<text x="750" y="176" font-size="12" text-anchor="middle" fill="#5b4a00" font-weight="400">(name, plus a bucket</text>
+<text x="750" y="194" font-size="12" text-anchor="middle" fill="#5b4a00" font-weight="400">policy if cross-account).</text>
+<text x="750" y="212" font-size="12" text-anchor="middle" fill="#5b4a00" font-weight="400">Deploy source first;</text>
+<text x="750" y="230" font-size="12" text-anchor="middle" fill="#5b4a00" font-weight="400">destroy it last.</text>
+<path d="M180,242 L180,290" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<path d="M180,352 L180,400" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="190" y="380" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">API call recorded</text>
+<path d="M300,446 L360,446" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="306" y="438" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">invoke</text>
+<path d="M380,380 L380,186 L300,186" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="388" y="290" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">Describe* (read)</text>
+<path d="M560,380 L560,222" fill="none" stroke="#232f3e" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ah)"/>
+<text x="566" y="300" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">token</text>
+<path d="M490,500 L490,618" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="498" y="610" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">PutObject</text>
+<path d="M1015,280 L1015,340" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="1023" y="316" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">invoke</text>
+<path d="M1150,430 L1250,430" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="1156" y="423" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">Create*/Update*</text>
+<path d="M1150,360 L1170,360 L1170,170 L1250,170" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="1177" y="200" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">publish</text>
+<path d="M1150,395 L1210,395 L1210,287 L1250,287" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="1214" y="345" font-size="11" fill="#232f3e" text-anchor="start" font-style="italic">lookup</text>
+<path d="M880,460 L700,460 L700,666 L620,666" fill="none" stroke="#232f3e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="708" y="490" font-size="11" fill="#232f3e" font-style="italic">GetObject · List</text>
+<text x="708" y="506" font-size="11" fill="#232f3e" font-style="italic">Put/Delete (archive)</text>
+<text x="708" y="522" font-size="11" fill="#232f3e" font-style="italic">any account / region</text>
+<circle cx="284" cy="146" r="11" fill="#232f3e"/><text x="284" y="150" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<circle cx="284" cy="306" r="11" fill="#232f3e"/><text x="284" y="310" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+<circle cx="284" cy="416" r="11" fill="#232f3e"/><text x="284" y="420" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+<circle cx="604" cy="396" r="11" fill="#232f3e"/><text x="604" y="400" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+<circle cx="604" cy="634" r="11" fill="#232f3e"/><text x="604" y="638" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+<circle cx="1154" cy="146" r="11" fill="#232f3e"/><text x="1154" y="150" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+<circle cx="1134" cy="356" r="11" fill="#232f3e"/><text x="1134" y="360" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+<circle cx="1436" cy="386" r="11" fill="#232f3e"/><text x="1436" y="390" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">8</text>
+<text x="750" y="768" font-size="16" font-weight="700" text-anchor="middle" fill="#16191f">Inside the importer: how a placeholder becomes a real reference</text>
+<polygon points="50,790 249,790 265,830 249,870 50,870 66,830" fill="#f2f8fd" stroke="#ED7100" stroke-width="2"/>
+<text x="157.5" y="820" font-size="14" font-weight="700" text-anchor="middle" fill="#16191f">1  Read</text>
+<text x="157.5" y="838" font-size="11" text-anchor="middle" fill="#414d5c">newest export per name</text>
+<text x="157.5" y="853" font-size="11" text-anchor="middle" fill="#414d5c">from connect-exports/...</text>
+<polygon points="287,790 486,790 502,830 486,870 287,870 303,830" fill="#f2f8fd" stroke="#ED7100" stroke-width="2"/>
+<text x="394.5" y="820" font-size="14" font-weight="700" text-anchor="middle" fill="#16191f">2  Order</text>
+<text x="394.5" y="838" font-size="11" text-anchor="middle" fill="#414d5c">dependency graph:</text>
+<text x="394.5" y="853" font-size="11" text-anchor="middle" fill="#414d5c">modules &amp; views before flows</text>
+<polygon points="524,790 723,790 739,830 723,870 524,870 540,830" fill="#f2f8fd" stroke="#ED7100" stroke-width="2"/>
+<text x="631.5" y="820" font-size="14" font-weight="700" text-anchor="middle" fill="#16191f">3  Stub</text>
+<text x="631.5" y="838" font-size="11" text-anchor="middle" fill="#414d5c">create empty targets so</text>
+<text x="631.5" y="853" font-size="11" text-anchor="middle" fill="#414d5c">every reference can resolve</text>
+<polygon points="761,790 960,790 976,830 960,870 761,870 777,830" fill="#f2f8fd" stroke="#ED7100" stroke-width="2"/>
+<text x="868.5" y="820" font-size="14" font-weight="700" text-anchor="middle" fill="#16191f">4  Resolve</text>
+<text x="868.5" y="838" font-size="11" text-anchor="middle" fill="#414d5c">live lookup by name -&gt;</text>
+<text x="868.5" y="853" font-size="11" text-anchor="middle" fill="#414d5c">override -&gt; typed dummy</text>
+<polygon points="998,790 1197,790 1213,830 1197,870 998,870 1014,830" fill="#f2f8fd" stroke="#ED7100" stroke-width="2"/>
+<text x="1105.5" y="820" font-size="14" font-weight="700" text-anchor="middle" fill="#16191f">5  Upsert</text>
+<text x="1105.5" y="838" font-size="11" text-anchor="middle" fill="#414d5c">create / update, retry</text>
+<text x="1105.5" y="853" font-size="11" text-anchor="middle" fill="#414d5c">passes until stable (max 5)</text>
+<polygon points="1235,790 1434,790 1450,830 1434,870 1235,870 1251,830" fill="#f2f8fd" stroke="#ED7100" stroke-width="2"/>
+<text x="1342.5" y="820" font-size="14" font-weight="700" text-anchor="middle" fill="#16191f">6  Finish</text>
+<text x="1342.5" y="838" font-size="11" text-anchor="middle" fill="#414d5c">archive successes, SNS</text>
+<text x="1342.5" y="853" font-size="11" text-anchor="middle" fill="#414d5c">summary; failures stay for retry</text>
+<text x="750" y="900" font-size="12" text-anchor="middle" fill="#414d5c">Strict mode: a reference that cannot be resolved (for example a Lambda missing in the target) fails that one resource, creates nothing half-built, and leaves the template in S3.</text>
+<text x="50" y="932" font-size="12" font-weight="700" fill="#16191f">Legend</text>
+<rect x="110" y="921" width="14" height="14" fill="#ED7100"/><text x="130" y="933" font-size="12" fill="#414d5c">Compute</text>
+<rect x="280" y="921" width="14" height="14" fill="#3F8624"/><text x="300" y="933" font-size="12" fill="#414d5c">Storage</text>
+<rect x="450" y="921" width="14" height="14" fill="#E7157B"/><text x="470" y="933" font-size="12" fill="#414d5c">Integration / messaging</text>
+<rect x="620" y="921" width="14" height="14" fill="#8C4FFF"/><text x="640" y="933" font-size="12" fill="#414d5c">Management</text>
+<rect x="790" y="921" width="14" height="14" fill="#007AA6"/><text x="810" y="933" font-size="12" fill="#414d5c">Amazon Connect</text>
+<rect x="960" y="921" width="14" height="14" fill="#DD344C"/><text x="980" y="933" font-size="12" fill="#414d5c">Security</text>
+<text x="1140" y="933" font-size="12" fill="#414d5c">Dashed = optional · Numbers = event order</text>
+</svg>

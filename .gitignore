@@ -1,0 +1,51 @@
+# ---------------------------------------------------------------- Terraform
+# Local state, plans and per-deployment settings never belong in Git: they hold
+# account IDs, ARNs and resource names of a real deployment.
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+**/tfplan
+crash.log
+crash.*.log
+**/terraform.tfvars
+**/*.auto.tfvars
+**/backend.tf
+**/backend.hcl
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+# Provider lock files are environment-specific in this sample (re-created by `terraform init`).
+.terraform.lock.hcl
+
+# ---------------------------------------------------------------- Build output
+infra/build/
+*.zip
+
+# ---------------------------------------------------------------- Security scan output
+ash-scan-output*/
+*_vulnerabilities_*.csv
+
+# ---------------------------------------------------------------- Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# ---------------------------------------------------------------- Secrets / local files
+.env
+*.pem
+creds.json
+out.json
+
+# ---------------------------------------------------------------- Tooling / OS
+.ash/
+.DS_Store
+*.code-workspace
+.vscode/
+.idea/

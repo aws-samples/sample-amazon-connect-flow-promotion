@@ -1,0 +1,6 @@
+# Runtime dependencies - bundled into the Lambda ZIP (see infra/scripts/package_lambdas.sh).
+# boto3/botocore MUST be bundled: CAMPAIGN flows, module Settings /
+# ExternalInvocationConfiguration and the Data Table APIs need a newer
+# botocore model than the Lambda runtime provides.
+boto3==1.43.121
+botocore==1.43.121

@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="880" viewBox="0 0 1500 880" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#232f3e"/></marker></defs>
+<rect width="1500" height="880" fill="#ffffff"/>
+<text x="750.0" y="36" font-size="26" font-weight="700" fill="#16191f" text-anchor="middle">How to use this sample</text>
+<text x="750.0" y="60" font-size="14" font-weight="400" fill="#414d5c" text-anchor="middle">Deploy once, then every change follows the same path: build in dev, promote by name, check the result</text>
+<rect x="39" y="90" width="330" height="370" rx="10" fill="#fff" stroke="#7B42BC" stroke-width="2"/>
+<rect x="39" y="90" width="330" height="56" rx="10" fill="#7B42BC"/>
+<rect x="39" y="130" width="330" height="16" fill="#7B42BC"/>
+<circle cx="71" cy="118" r="17" fill="#fff"/>
+<text x="71" y="125" font-size="19" font-weight="700" fill="#7B42BC" text-anchor="middle">1</text>
+<text x="99" y="125" font-size="20" font-weight="700" fill="#ffffff" text-anchor="start">Deploy once</text>
+<text x="59" y="174" font-size="13" font-weight="700" fill="#16191f" text-anchor="start">Who: Platform engineer</text>
+<circle cx="63" cy="198" r="3" fill="#7B42BC"/>
+<text x="73" y="202" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Package the two Lambdas.</text>
+<circle cx="63" cy="224" r="3" fill="#7B42BC"/>
+<text x="73" y="228" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Apply the source stack in the dev</text>
+<text x="73" y="245" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">(authoring) account.</text>
+<circle cx="63" cy="267" r="3" fill="#7B42BC"/>
+<text x="73" y="271" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Apply the destination stack in each</text>
+<text x="73" y="288" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">target account: test, staging, prod.</text>
+<circle cx="63" cy="310" r="3" fill="#7B42BC"/>
+<text x="73" y="314" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Optional: apply the pipeline stack in</text>
+<text x="73" y="331" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">the tooling account.</text>
+<rect x="55" y="386" width="298" height="56" rx="6" fill="#f2f3f3" stroke="#d5dbdb"/>
+<text x="67" y="408" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">infra/scripts/package_lambdas.sh</text>
+<text x="67" y="428" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">terraform init &amp;&amp; terraform apply</text>
+<line x1="372" y1="275.0" x2="402" y2="275.0" stroke="#232f3e" stroke-width="2.5" marker-end="url(#ah)"/>
+<rect x="405" y="90" width="330" height="370" rx="10" fill="#fff" stroke="#007AA6" stroke-width="2"/>
+<rect x="405" y="90" width="330" height="56" rx="10" fill="#007AA6"/>
+<rect x="405" y="130" width="330" height="16" fill="#007AA6"/>
+<circle cx="437" cy="118" r="17" fill="#fff"/>
+<text x="437" y="125" font-size="19" font-weight="700" fill="#007AA6" text-anchor="middle">2</text>
+<text x="465" y="125" font-size="20" font-weight="700" fill="#ffffff" text-anchor="start">Build in dev</text>
+<text x="425" y="174" font-size="13" font-weight="700" fill="#16191f" text-anchor="start">Who: Flow author</text>
+<circle cx="429" cy="198" r="3" fill="#007AA6"/>
+<text x="439" y="202" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Create or edit a flow, module or view in</text>
+<text x="439" y="219" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">the dev Connect instance.</text>
+<circle cx="429" cy="241" r="3" fill="#007AA6"/>
+<text x="439" y="245" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Save or publish it. Nothing else to do.</text>
+<circle cx="429" cy="267" r="3" fill="#007AA6"/>
+<text x="439" y="271" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Within about a minute the exporter</text>
+<text x="439" y="288" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">stores it as a portable template in S3</text>
+<text x="439" y="305" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">and Git.</text>
+<rect x="421" y="386" width="298" height="56" rx="6" fill="#f2f3f3" stroke="#d5dbdb"/>
+<text x="433" y="408" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">Export everything of a type:</text>
+<text x="433" y="428" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">publish rd-flow-bulk</text>
+<line x1="738" y1="275.0" x2="768" y2="275.0" stroke="#232f3e" stroke-width="2.5" marker-end="url(#ah)"/>
+<rect x="771" y="90" width="330" height="370" rx="10" fill="#fff" stroke="#3F8624" stroke-width="2"/>
+<rect x="771" y="90" width="330" height="56" rx="10" fill="#3F8624"/>
+<rect x="771" y="130" width="330" height="16" fill="#3F8624"/>
+<circle cx="803" cy="118" r="17" fill="#fff"/>
+<text x="803" y="125" font-size="19" font-weight="700" fill="#3F8624" text-anchor="middle">3</text>
+<text x="831" y="125" font-size="20" font-weight="700" fill="#ffffff" text-anchor="start">Promote</text>
+<text x="791" y="174" font-size="13" font-weight="700" fill="#16191f" text-anchor="start">Who: Release manager</text>
+<circle cx="795" cy="198" r="3" fill="#3F8624"/>
+<text x="805" y="202" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Start the pipeline of the target</text>
+<text x="805" y="219" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">environment.</text>
+<circle cx="795" cy="241" r="3" fill="#3F8624"/>
+<text x="805" y="245" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Name what ships (RESOURCES), add a</text>
+<text x="805" y="262" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">CHANGE_ID; DRY_RUN=true previews.</text>
+<circle cx="795" cy="284" r="3" fill="#3F8624"/>
+<text x="805" y="288" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Approve. CodeBuild delivers only those</text>
+<text x="805" y="305" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">templates to that environment.</text>
+<rect x="787" y="386" width="298" height="56" rx="6" fill="#f2f3f3" stroke="#d5dbdb"/>
+<text x="799" y="408" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">aws codepipeline</text>
+<text x="799" y="428" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">start-pipeline-execution</text>
+<line x1="1104" y1="275.0" x2="1134" y2="275.0" stroke="#232f3e" stroke-width="2.5" marker-end="url(#ah)"/>
+<rect x="1137" y="90" width="330" height="370" rx="10" fill="#fff" stroke="#DD344C" stroke-width="2"/>
+<rect x="1137" y="90" width="330" height="56" rx="10" fill="#DD344C"/>
+<rect x="1137" y="130" width="330" height="16" fill="#DD344C"/>
+<circle cx="1169" cy="118" r="17" fill="#fff"/>
+<text x="1169" y="125" font-size="19" font-weight="700" fill="#DD344C" text-anchor="middle">4</text>
+<text x="1197" y="125" font-size="20" font-weight="700" fill="#ffffff" text-anchor="start">Check</text>
+<text x="1157" y="174" font-size="13" font-weight="700" fill="#16191f" text-anchor="start">Who: Everyone</text>
+<circle cx="1161" cy="198" r="3" fill="#DD344C"/>
+<text x="1171" y="202" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Read the SNS email: what was imported,</text>
+<text x="1171" y="219" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">what failed and why.</text>
+<circle cx="1161" cy="241" r="3" fill="#DD344C"/>
+<text x="1171" y="245" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Open the target instance: references</text>
+<text x="1171" y="262" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">point at its own queues, prompts and</text>
+<text x="1171" y="279" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">Lambdas.</text>
+<circle cx="1161" cy="301" r="3" fill="#DD344C"/>
+<text x="1171" y="305" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">A failure changes nothing; the template</text>
+<text x="1171" y="322" font-size="13" font-weight="400" fill="#414d5c" text-anchor="start">stays in S3 for the retry.</text>
+<rect x="1153" y="386" width="298" height="56" rx="6" fill="#f2f3f3" stroke="#d5dbdb"/>
+<text x="1165" y="408" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">Importer logs: /aws/lambda/</text>
+<text x="1165" y="428" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">&lt;prefix&gt;-&lt;env&gt;-flow-importer</text>
+<text x="40" y="500" font-size="17" font-weight="700" fill="#16191f" text-anchor="start">Promotion path: one source, one pipeline and one destination stack per environment</text>
+<rect x="40" y="520" width="250" height="96" rx="8" fill="#007AA6" fill-opacity="0.07" stroke="#007AA6" stroke-width="2"/>
+<text x="165.0" y="550" font-size="20" font-weight="700" fill="#007AA6" text-anchor="middle">dev01</text>
+<text x="165.0" y="572" font-size="12" font-weight="700" fill="#16191f" text-anchor="middle">SOURCE · authoring</text>
+<text x="165.0" y="594" font-size="12" font-weight="400" fill="#414d5c" text-anchor="middle">source stack: Connect, exporter, S3, Git</text>
+<line x1="294" y1="568.0" x2="419" y2="568.0" stroke="#3F8624" stroke-width="2.5" marker-end="url(#ah)"/>
+<text x="356.5" y="556.0" font-size="11" font-weight="700" fill="#16191f" text-anchor="middle">pipeline</text>
+<text x="356.5" y="590.0" font-size="11" font-weight="400" fill="#414d5c" text-anchor="middle" font-style="italic">approval optional</text>
+<rect x="423" y="520" width="250" height="96" rx="8" fill="#3F8624" fill-opacity="0.07" stroke="#3F8624" stroke-width="2"/>
+<text x="548.0" y="550" font-size="20" font-weight="700" fill="#3F8624" text-anchor="middle">test01</text>
+<text x="548.0" y="572" font-size="12" font-weight="700" fill="#16191f" text-anchor="middle">TARGET</text>
+<text x="548.0" y="594" font-size="12" font-weight="400" fill="#414d5c" text-anchor="middle">destination stack: Connect, importer</text>
+<line x1="677" y1="568.0" x2="802" y2="568.0" stroke="#3F8624" stroke-width="2.5" marker-end="url(#ah)"/>
+<text x="739.5" y="556.0" font-size="11" font-weight="700" fill="#16191f" text-anchor="middle">pipeline</text>
+<text x="739.5" y="590.0" font-size="11" font-weight="400" fill="#414d5c" text-anchor="middle" font-style="italic">approval on</text>
+<rect x="806" y="520" width="250" height="96" rx="8" fill="#3F8624" fill-opacity="0.07" stroke="#3F8624" stroke-width="2"/>
+<text x="931.0" y="550" font-size="20" font-weight="700" fill="#3F8624" text-anchor="middle">staging</text>
+<text x="931.0" y="572" font-size="12" font-weight="700" fill="#16191f" text-anchor="middle">TARGET</text>
+<text x="931.0" y="594" font-size="12" font-weight="400" fill="#414d5c" text-anchor="middle">destination stack: Connect, importer</text>
+<line x1="1060" y1="568.0" x2="1185" y2="568.0" stroke="#3F8624" stroke-width="2.5" marker-end="url(#ah)"/>
+<text x="1122.5" y="556.0" font-size="11" font-weight="700" fill="#16191f" text-anchor="middle">pipeline</text>
+<text x="1122.5" y="590.0" font-size="11" font-weight="400" fill="#414d5c" text-anchor="middle" font-style="italic">approval on</text>
+<rect x="1189" y="520" width="250" height="96" rx="8" fill="#3F8624" fill-opacity="0.07" stroke="#3F8624" stroke-width="2"/>
+<text x="1314.0" y="550" font-size="20" font-weight="700" fill="#3F8624" text-anchor="middle">prod</text>
+<text x="1314.0" y="572" font-size="12" font-weight="700" fill="#16191f" text-anchor="middle">TARGET</text>
+<text x="1314.0" y="594" font-size="12" font-weight="400" fill="#414d5c" text-anchor="middle">destination stack: Connect, importer</text>
+<text x="40" y="642" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Each pipeline run ships the templates of one Git commit, so an environment receives exactly what the reviewer approved. Each environment keeps its own account, Connect instance and import bucket.</text>
+<rect x="40" y="666" width="700" height="190" rx="8" fill="#fff8e1" stroke="#e0b100" stroke-width="1.5"/>
+<text x="60" y="694" font-size="15" font-weight="700" fill="#16191f" text-anchor="start">Before the first promotion to an environment</text>
+<circle cx="64" cy="716" r="3" fill="#b38600"/>
+<text x="74" y="720" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Create the environment resources in the target with the SAME names as in dev: queues, prompts, hours</text>
+<text x="74" y="736" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">of operation, users, task templates, Lex bots.</text>
+<circle cx="64" cy="754" r="3" fill="#b38600"/>
+<text x="74" y="758" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Lambda functions use the environment name in their name: dev01-lookup in dev becomes test01-lookup</text>
+<text x="74" y="774" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">in test.</text>
+<circle cx="64" cy="792" r="3" fill="#b38600"/>
+<text x="74" y="796" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">A value that differs per environment (for example a phone number) goes in the importer's mapping</text>
+<text x="74" y="812" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">store.</text>
+<circle cx="64" cy="830" r="3" fill="#b38600"/>
+<text x="74" y="834" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Flows, modules and views are NOT created by hand: they arrive through promotion.</text>
+<rect x="760" y="666" width="700" height="190" rx="8" fill="#f2f8fd" stroke="#007AA6" stroke-width="1.5" stroke-dasharray="8 5"/>
+<text x="780" y="694" font-size="15" font-weight="700" fill="#16191f" text-anchor="start">Quick start: one account, no pipeline</text>
+<text x="780" y="720" font-size="12" font-weight="700" fill="#007AA6" text-anchor="start">1.</text>
+<text x="798" y="720" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Apply the source and destination stacks in the same account and Region with the</text>
+<text x="798" y="736" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">example settings.</text>
+<text x="780" y="758" font-size="12" font-weight="700" fill="#007AA6" text-anchor="start">2.</text>
+<text x="798" y="758" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Publish a flow in the source instance; it is exported to S3.</text>
+<text x="780" y="780" font-size="12" font-weight="700" fill="#007AA6" text-anchor="start">3.</text>
+<text x="798" y="780" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Invoke the importer by name:</text>
+<rect x="798" y="790" width="642" height="26" rx="4" fill="#ffffff" stroke="#d5dbdb"/>
+<text x="808" y="807" font-size="12" font-weight="400" fill="#16191f" text-anchor="start" font-family="Menlo, Consolas, monospace">{"source_env": "dev01", "flow_names": ["Main IVR"]}</text>
+<text x="780" y="834" font-size="12" font-weight="700" fill="#007AA6" text-anchor="start">4.</text>
+<text x="798" y="834" font-size="12" font-weight="400" fill="#414d5c" text-anchor="start">Check the target instance and the SNS summary, as in step 4.</text>
+</svg>
