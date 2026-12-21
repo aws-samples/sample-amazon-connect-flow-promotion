@@ -62,7 +62,7 @@ def _bare_repo(path: str) -> Repo:
         handle.write("seed\n")
     porcelain.add(seed, paths=[os.path.join(seed, "README.md")])
     porcelain.commit(seed, message=b"seed", author=b"t <t@t>", committer=b"t <t@t>")
-    porcelain.push(seed, path, refspecs=[b"refs/heads/master:refs/heads/main"],
+    porcelain.push(seed, path, refspecs=[b"HEAD:refs/heads/main"],
                    outstream=io.BytesIO(), errstream=io.BytesIO())  # fmt: skip
     bare.refs.set_symbolic_ref(b"HEAD", b"refs/heads/main")
     return bare

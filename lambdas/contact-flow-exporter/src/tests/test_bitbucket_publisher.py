@@ -67,7 +67,7 @@ def remote(tmp_path, monkeypatch):
     porcelain.push(
         str(seed),
         str(bare),
-        refspecs=[b"refs/heads/master:refs/heads/main"],
+        refspecs=[b"HEAD:refs/heads/main"],
         outstream=open(os.devnull, "wb"),
         errstream=open(os.devnull, "wb"),
     )

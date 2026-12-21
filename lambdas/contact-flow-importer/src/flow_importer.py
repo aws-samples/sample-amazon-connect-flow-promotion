@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from botocore.exceptions import ClientError
 
+from connect_template import UnsupportedSchemaVersion, schema_version_of
 from utils.errors import FlowValidationError
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,44 @@ def _set_clients(connect_client: Any, s3_client: Any, resolver: Any) -> None:
     """Install the client singletons used by every function in this module."""
     global _CONNECT_CLIENT, _S3_CLIENT, _RESOLVER
     _CONNECT_CLIENT, _S3_CLIENT, _RESOLVER = connect_client, s3_client, resolver
+
+
+# ==========================================================================
+# Run journal, plan and rollback - the interface event_handlers drives
+# ==========================================================================
+#: Previous state of every resource this run overwrote (rollback source), oldest first.
+_JOURNAL: List[Dict[str, Any]] = []
+_RUN: Dict[str, Any] = {"change_id": None, "journal": False}
+
+
+def begin_run(change_id: Optional[str] = None, journal: bool = False) -> None:
+    """Start an import run. ``journal=True`` records each overwrite so ``rollback_changes`` can undo it."""
+    _RUN.update({"change_id": change_id, "journal": bool(journal)})
+    _JOURNAL.clear()
+
+
+def journal_size() -> int:
+    """Number of overwrites recorded in this run (sizes the rollback time reserve)."""
+    return len(_JOURNAL)
+
+
+def rollback_changes() -> List[Dict[str, Any]]:
+    """Restore every resource this run overwrote, newest first. Never raises.
+
+    Returns ``[{"resource_type", "resource_name", "id", "status": "restored" | "restore_failed", "error"?}]``.
+    """
+    return []
+
+
+def plan_documents(documents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Read-only plan for an ordered set of normalised documents - nothing is written anywhere.
+
+    Returns one row per document: ``{"resource_type", "resource_name", "type", "status": "planned",
+    "action": "create" | "update" | "unchanged", "unresolved": [...], "warnings": [...],
+    "changes": {"actions_added", "actions_removed", "actions_changed"} | None}``. Members of the set
+    that do not exist in the target yet count as resolvable (the apply run creates them).
+    """
+    raise NotImplementedError("plan_documents")
 
 
 def _env_flag(raw: Optional[str], default: bool) -> bool:
@@ -146,6 +185,10 @@ def _normalise_document(raw: Any, source: Optional[str] = None) -> Dict[str, Any
     """
     if not isinstance(raw, dict):
         raise FlowValidationError(f"{source or 'document'}: not a JSON object")
+    try:
+        schema_version = schema_version_of(raw)
+    except UnsupportedSchemaVersion as exc:
+        raise FlowValidationError(f"{source or 'document'}: {exc}") from exc
     resource_type = raw.get("resource_type") or "contact_flow"
     if resource_type not in _SUPPORTED_RESOURCE_TYPES:
         raise FlowValidationError(f"{source or 'document'}: unsupported resource_type {resource_type}")
@@ -182,6 +225,9 @@ def _normalise_document(raw: Any, source: Optional[str] = None) -> Dict[str, Any
         "source_resource_id": raw.get("resource_id"),
         "source_instance_id": raw.get("instance_id"),
         "source": source,
+        # Source status (PUBLISHED | SAVED); None for schema-1 templates, treated as published.
+        "status": (str(raw["status"]).upper() if raw.get("status") else None),
+        "schema_version": schema_version,
     }
 
 
