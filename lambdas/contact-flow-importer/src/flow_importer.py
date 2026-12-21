@@ -130,6 +130,16 @@ def plan_documents(documents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     raise NotImplementedError("plan_documents")
 
 
+def publish_release(alias_name: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Point alias ``alias_name`` of every flow / module in ``results`` at a new version. Never raises.
+
+    Called only after an apply run finished without failures. Returns
+    ``[{"resource_type", "resource_name", "version", "alias_id", "status": "released" | "release_failed" |
+    "release_reverted", "error"?}]``; a failure moves every alias this call already moved back.
+    """
+    return []
+
+
 def _env_flag(raw: Optional[str], default: bool) -> bool:
     """Boolean environment flag read at call time (tests and config changes apply immediately)."""
     if raw is None or not raw.strip():
