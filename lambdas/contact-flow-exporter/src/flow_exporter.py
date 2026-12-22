@@ -4,7 +4,8 @@
 """
 flow_exporter.py — Contact Flow Exporter
 
-Single-resource export pipeline: Describe → substitute → write S3 → push Git.
+Single-resource export pipeline: Describe → substitute → write S3 → archive
+superseded versions → push Git.
 
 Content always comes from Describe on the BARE resource ID, never from the
 CloudTrail event. The event only says which resource changed: Lambda's async
@@ -24,11 +25,24 @@ triggered it. S3 is the system of record and is written first; the Git push
 follows. ``bulk_exporter`` reuses this pipeline, so single and bulk exports
 produce identical documents.
 
+Each save writes ``<stem>_<timestamp>.json``. After the write, OLDER versions
+of the same resource are moved to
+``<ARCHIVE_ROOT>/superseded/<YYYY/MM/DD>/<key>`` so the export prefix holds
+the current version of each resource instead of growing without bound (every
+importer listing pays for each object under it). Newer objects are never
+touched, and archiving never fails an export.
+
+Environment variables (besides the handler's):
+  ARCHIVE_ROOT                : archive key root (default ``archive``; the importer skips it)
+  ARCHIVE_SUPERSEDED_EXPORTS  : ``true``/``false`` (default ``true``)
+
 Responsibilities:
   - export_resource          : the full pipeline for one resource
   - _describe_resource_full  : Describe content + name + type info + status
   - _describe_bare_or_saved  : bare-ID Describe; ``$SAVED`` only when nothing was ever published
   - _status_of               : normalise Connect's Status to PUBLISHED | SAVED
+  - _archive_root             : validated ``ARCHIVE_ROOT`` (None when archiving is off or unsafe)
+  - _archive_superseded       : move older versions of the exported resource; never raises
   - _parse_json_content      : Connect returns Content as a JSON string
   - _apply_substitutions     : tokenise environment-specific references
   - _push_to_bitbucket_logged  : Git push with outcome logging
@@ -38,8 +52,9 @@ Responsibilities:
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import boto3
 from botocore.exceptions import ClientError
@@ -59,7 +74,7 @@ from connect_api_client import (
     _get_boto3_clients,
 )
 from connect_template import FOLDERS as _TEMPLATE_FOLDERS
-from connect_template import SCHEMA_VERSION, STATUS_PUBLISHED, STATUS_SAVED, s3_key_stem
+from connect_template import SCHEMA_VERSION, STATUS_PUBLISHED, STATUS_SAVED, name_match_key, s3_key_stem
 from retry_utils import retry_operation
 
 logger = logging.getLogger(__name__)
@@ -84,6 +99,13 @@ _DESCRIBERS: Dict[str, Callable[[Any, str, str], Dict[str, Any]]] = {
     "contact_flow_module": _describe_contact_flow_module_with_retry,
     "view": _describe_view_with_retry,
 }
+
+#: ``<stem>_<YYYYMMDDTHHMMSSZ>.json`` - the exporter's object name (and the importer's parser).
+_TIMESTAMPED_NAME = re.compile(r"^(?P<stem>.+)_(?P<ts>\d{8}T\d{6}Z)\.json$")
+#: Upper bound of objects moved per export. A resource that accumulated
+#: thousands of versions before archiving existed is drained over several
+#: exports instead of one export running into the Lambda timeout.
+_MAX_SUPERSEDED_PER_EXPORT = 100
 
 #: Audit fields copied from the triggering event into the S3 payload.
 _AUDIT_FIELDS = ("changed_by", "source_event_time", "source_event_id")
@@ -193,6 +215,88 @@ def _describe_resource_full(
         return _parse_json_content(data.get("Content")), data.get("Name"), info
     info.update({"contact_flow_type": "VIEW", "state": None, "view_type": data.get("Type")})
     return data.get("Content") or {}, data.get("Name"), info
+
+
+def _archive_root() -> Optional[str]:
+    """``ARCHIVE_ROOT`` without surrounding slashes; None when archiving is disabled or the root is unsafe.
+
+    A root with ``..`` segments is refused rather than normalised: the archive
+    must stay a plain key prefix the importer's listings can exclude.
+    """
+    if os.environ.get("ARCHIVE_SUPERSEDED_EXPORTS", "true").strip().lower() in _FALSEY:
+        return None
+    root = os.environ.get("ARCHIVE_ROOT", "archive").strip().strip("/")
+    if not root or any(part in ("", ".", "..") for part in root.split("/")):
+        logger.warning("ARCHIVE_ROOT %r is not a usable key prefix; superseded exports are not archived", root)
+        return None
+    return root
+
+
+def _archive_superseded(s3_client: Any, bucket: str, key: str, stem: str, timestamp: str) -> Dict[str, Any]:
+    """Move OLDER exports of the same resource under ``<root>/superseded/<YYYY/MM/DD>/``; never raises.
+
+    "Same resource" is the same ``<folder>/<env>/<instance>/`` directory and
+    the same stem (compared with ``connect_template.name_match_key``, the rule
+    the importer uses to select versions); "older" is a strictly earlier
+    timestamp suffix, so this export's own object and anything newer - for
+    example from an export that overtook this one - stay. Each move is a copy
+    (SSE-S3) followed by a delete; a failure leaves that object in place for
+    the next export to retry.
+    """
+    root = _archive_root()
+    if root is None:
+        return {"skipped": True, "archived": [], "failed": []}
+    directory = key.rsplit("/", 1)[0]
+    wanted = name_match_key(stem)
+    date_path = f"{timestamp[0:4]}/{timestamp[4:6]}/{timestamp[6:8]}"
+    older: List[str] = []
+    try:
+        token: Optional[str] = None
+        while True:
+            kwargs: Dict[str, Any] = {"Bucket": bucket, "Prefix": f"{directory}/{stem}", "Delimiter": "/"}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = retry_operation(s3_client.list_objects_v2, operation_name="s3:ListObjectsV2", **kwargs)
+            for item in page.get("Contents", []) or []:
+                match = _TIMESTAMPED_NAME.match(item["Key"][len(directory) + 1 :])
+                if match and name_match_key(match.group("stem")) == wanted and match.group("ts") < timestamp:
+                    older.append(item["Key"])
+            token = page.get("NextContinuationToken")
+            if not token:
+                break
+    except Exception as exc:  # noqa: BLE001 - archiving is housekeeping; the export already succeeded
+        logger.warning("Could not list superseded exports of %s: %s", key, exc)
+        return {"archived": [], "failed": [], "error": str(exc)}
+
+    older.sort()
+    if len(older) > _MAX_SUPERSEDED_PER_EXPORT:
+        logger.info(
+            "%s superseded export(s) of %s; archiving the oldest %s now, the rest on later exports",
+            len(older),
+            key,
+            _MAX_SUPERSEDED_PER_EXPORT,
+        )
+    archived: List[str] = []
+    failed: List[str] = []
+    for old_key in older[:_MAX_SUPERSEDED_PER_EXPORT]:
+        target = f"{root}/superseded/{date_path}/{old_key}"
+        try:
+            retry_operation(
+                s3_client.copy_object,
+                operation_name="s3:CopyObject",
+                Bucket=bucket,
+                Key=target,
+                CopySource={"Bucket": bucket, "Key": old_key},
+                ServerSideEncryption="AES256",
+            )
+            retry_operation(s3_client.delete_object, operation_name="s3:DeleteObject", Bucket=bucket, Key=old_key)
+            archived.append(old_key)
+        except Exception as exc:  # noqa: BLE001 - one object must not stop the others or the export
+            logger.warning("Could not archive superseded export %s: %s", old_key, exc)
+            failed.append(old_key)
+    if archived:
+        logger.info("Archived %s superseded export(s) of %s under %s/superseded/", len(archived), stem, root)
+    return {"archived": archived, "failed": failed}
 
 
 def _apply_substitutions(content: Any, resource_type: str, instance_id: str) -> Tuple[Any, Dict[str, int]]:
@@ -341,6 +445,7 @@ def export_resource(
         ContentType="application/json",
         ServerSideEncryption="AES256",
     )
+    superseded = _archive_superseded(_S3_CLIENT, os.environ["S3_BUCKET"], key, stem, ts)
     logger.info(
         "Exported %s %s (%s) to s3://%s/%s (%s substitution(s), %s distinct placeholder(s), changed_by=%s)",
         resource_type,
@@ -364,6 +469,7 @@ def export_resource(
         "s3_key": key,
         "arn_substitutions": counts,
         "content_source": payload["content_source"],
+        "superseded_archived": len(superseded["archived"]),
         "git": git_result,
         "codecommit": codecommit_result,
         "payload": payload,

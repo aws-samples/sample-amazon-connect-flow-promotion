@@ -340,9 +340,10 @@ def test_reordered_events_converge_to_the_describe_state(s3, connect, monkeypatc
     late_first = lambda_handler.handler(_audited_event(event_id="save-1", content=first_save))
     assert late_second["statusCode"] == late_first["statusCode"] == 200
     newest = late_first["body"]["s3_key"]
-    assert newest == max(_objects(s3))  # what the importer selects
+    assert [k for k in _objects(s3) if k.startswith("connect-exports/")] == [newest]  # the older one is archived
     newest_content = _payload(s3, newest)["content"]
-    assert newest_content == _payload(s3, late_second["body"]["s3_key"])["content"]
+    archived = f"archive/superseded/2026/01/01/{late_second['body']['s3_key']}"
+    assert newest_content == _payload(s3, archived)["content"]
     assert _make_placeholder("queue", "Sales") in json.dumps(newest_content)
     assert "bbbbbbbb" not in json.dumps(newest_content)
     assert repo.stored("contact-flows/Main_IVR.json")["content"] == newest_content
