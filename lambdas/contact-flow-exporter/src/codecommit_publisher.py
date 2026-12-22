@@ -61,6 +61,7 @@ from bitbucket_publisher import (
     _MANIFEST_PATH,
     _export_commit_message,
     _extract_flow_content,
+    _is_mirror_deletable,
 )
 from connect_template import git_file_name
 
@@ -318,7 +319,8 @@ def delete_stale_from_codecommit(
     Guards (same as the Bitbucket publisher): gated by ``MIRROR_DELETIONS``;
     refuses an empty kept list (an empty listing is far more likely an
     API/permission failure than an empty instance, and acting on it would wipe
-    the folder); touches one folder only. ``kept_flow_names`` must include
+    the folder); touches one folder only, and only ``<folder>/<file>.json`` files
+    directly in it (``_is_mirror_deletable``). ``kept_flow_names`` must include
     resources whose export *failed* in the same bulk run - a failure is not
     evidence the resource was deleted.
 
@@ -352,7 +354,12 @@ def delete_stale_from_codecommit(
                 if _error_code(exc) == "FolderDoesNotExistException":
                     return {"success": True, "changed": False}
                 raise
-            existing = [f["relativePath"] for f in listing.get("files", []) if f["relativePath"].endswith(".json")]
+            existing = [
+                f["relativePath"]
+                for f in listing.get("files", [])
+                if _is_mirror_deletable(f"{folder}/{f.get('relativePath', '')}")
+                and f.get("absolutePath", f"{folder}/{f['relativePath']}") == f"{folder}/{f['relativePath']}"
+            ]
             stale = sorted(f for f in existing if f not in kept_files)
             if not stale:
                 return {"success": True, "changed": False}

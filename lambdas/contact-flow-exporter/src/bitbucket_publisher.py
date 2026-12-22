@@ -612,6 +612,25 @@ def _extract_flow_content(resource_type: str, payload: Dict[str, Any]) -> Dict[s
     return wrapped
 
 
+def _is_mirror_deletable(path: str) -> bool:
+    """True only for ``<contact-flows|contact-flow-modules|views>/<file>.json`` - the files the exporter writes.
+
+    Humans commit release manifests (``releases/*.json``) and other files to
+    the same repository. Whatever a listing returns - a nested path, ``..``,
+    a hidden file, ``manifest.json`` - deletion mirroring can never reach
+    anything else. Shared by both publishers.
+    """
+    parts = path.split("/")
+    return (
+        len(parts) == 2
+        and parts[0] in _FOLDERS.values()
+        and parts[1].endswith(".json")
+        and not parts[1].startswith(".")
+        and parts[1] != _MANIFEST_PATH
+        and "\\" not in parts[1]
+    )
+
+
 def _trailer_value(value: Any) -> Optional[str]:
     """``value`` made safe for a commit-message trailer, or None when empty.
 
@@ -802,7 +821,8 @@ def delete_stale_from_bitbucket(
 
     Guards: gated by ``MIRROR_DELETIONS``; refuses an empty kept list (an empty
     listing is far more likely an API/permission failure than an empty
-    instance, and acting on it would wipe the folder); touches one folder only.
+    instance, and acting on it would wipe the folder); touches one folder only,
+    and only plain ``<folder>/<file>.json`` files in it (``_is_mirror_deletable``).
 
     ``kept_flow_names`` must include resources whose export *failed* in the
     same bulk run: a failure is not evidence the resource was deleted, and
@@ -832,8 +852,20 @@ def delete_stale_from_bitbucket(
 
             removed.clear()
             folder_path = os.path.join(repo.path, folder)
+            # A folder that is a symlink (or resolves elsewhere) could lead to files humans own.
+            if os.path.islink(folder_path) or os.path.realpath(folder_path) != os.path.join(
+                os.path.realpath(repo.path), folder
+            ):
+                logger.warning("Refusing to mirror deletions: %s is not a plain folder of the clone", folder)
+                return []
             existing = (
-                sorted(n for n in os.listdir(folder_path) if n.endswith(".json") and n != _MANIFEST_PATH)
+                sorted(
+                    n
+                    for n in os.listdir(folder_path)
+                    if _is_mirror_deletable(f"{folder}/{n}")
+                    and os.path.isfile(os.path.join(folder_path, n))
+                    and not os.path.islink(os.path.join(folder_path, n))
+                )
                 if os.path.isdir(folder_path)
                 else []
             )

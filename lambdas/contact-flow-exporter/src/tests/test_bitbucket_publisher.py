@@ -302,6 +302,63 @@ def test_delete_stale_only_touches_one_folder(remote, tmp_path):
     assert (clone / "views" / "V.json").exists()
 
 
+def _commit_human_files(remote, tmp_path):
+    """Commit files a human keeps in the export repository (release manifests, docs) to the remote."""
+    work = _remote_files(remote, tmp_path, name="human")
+    (work / "releases").mkdir()
+    (work / "releases" / "R1.json").write_text('{"resources": ["A"]}\n')
+    (work / "contact-flows").mkdir(exist_ok=True)
+    (work / "contact-flows" / "notes.txt").write_text("hand-written\n")
+    paths = [str(work / "releases" / "R1.json"), str(work / "contact-flows" / "notes.txt")]
+    porcelain.add(str(work), paths=paths)
+    porcelain.commit(str(work), message=b"human", author=b"h <h@h>", committer=b"h <h@h>")
+    porcelain.push(str(work), str(remote.bare), refspecs=[b"refs/heads/main:refs/heads/main"],
+                   outstream=io.BytesIO(), errstream=io.BytesIO())  # fmt: skip
+
+
+def test_mirror_deletions_never_touch_releases_or_other_human_files(remote, tmp_path):
+    bp.push_to_bitbucket("contact_flow", "A", dict(FLOW_PAYLOAD, resource_name="A"), IID, "dev01")
+    bp.push_manifest_to_bitbucket([{"resource_type": "contact_flow", "resource_name": "A"}], "dev01", IID, "T")
+    _commit_human_files(remote, tmp_path)
+    for resource_type in ("contact_flow", "contact_flow_module", "view"):
+        result = bp.delete_stale_from_bitbucket(resource_type, ["Other"], "dev01", IID, "T")
+        assert all(bp._is_mirror_deletable(path) for path in result["deleted"]), result
+    clone = _remote_files(remote, tmp_path)
+    assert (clone / "releases" / "R1.json").exists() and (clone / "manifest.json").exists()
+    assert (clone / "contact-flows" / "notes.txt").exists()
+    assert not (clone / "contact-flows" / "A.json").exists()  # the exporter's own stale file is pruned
+
+
+def test_mirror_deletions_refuse_a_folder_that_is_a_symlink(remote, tmp_path):
+    _commit_human_files(remote, tmp_path)
+    work = remote.repo.path
+    bp._rebase_local_on_remote(remote.repo)
+    os.symlink(os.path.join(work, "releases"), os.path.join(work, "views"))
+    result = bp.delete_stale_from_bitbucket("view", ["Other"], "dev01", IID, "T")
+    assert result["deleted"] == []
+    assert (_remote_files(remote, tmp_path) / "releases" / "R1.json").exists()
+
+
+@pytest.mark.parametrize(
+    "path,allowed",
+    [
+        ("contact-flows/A.json", True),
+        ("contact-flow-modules/M.json", True),
+        ("views/V.json", True),
+        ("releases/R1.json", False),
+        ("manifest.json", False),
+        ("contact-flows/manifest.json", False),
+        ("contact-flows/sub/A.json", False),
+        ("contact-flows/../releases/R1.json", False),
+        ("contact-flows/.hidden.json", False),
+        ("contact-flows/notes.txt", False),
+        ("views/", False),
+    ],
+)
+def test_only_exporter_owned_files_are_mirror_deletable(path, allowed):
+    assert bp._is_mirror_deletable(path) is allowed
+
+
 def test_delete_stale_refuses_empty_kept_list(remote):
     result = bp.delete_stale_from_bitbucket("contact_flow", [], "dev01", IID, "T")
     assert result == {"success": True, "skipped": True, "reason": "empty_kept_list", "deleted": []}

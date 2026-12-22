@@ -123,6 +123,7 @@ def test_mirror_deletions_guards(monkeypatch):
     _maybe_mirror_deletions("contact_flow", ["A"], "dev01", IID, "T")  # disabled
     assert calls == []
     monkeypatch.setenv("MIRROR_DELETIONS", "true")
+    _maybe_mirror_deletions("releases", ["V"], "dev01", IID, "T")  # not an exported type: refused
     _maybe_mirror_deletions("view", ["V"], "dev01", IID, "T")
     assert calls == [("view", ["V"], "dev01", IID, "T")]
     assert event_router._maybe_dispatch_bulk_export("Main_Inbound_Flow", IID, "E") is None

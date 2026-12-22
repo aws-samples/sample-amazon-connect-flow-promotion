@@ -10,18 +10,22 @@ request content is never exported), then either run a bulk export
 (bulk-trigger names) or export the single resource to S3 + Git with the
 event's author, time and ID as audit fields.
 
-Trigger source:
-  EventBridge rule on ``aws.connect`` / "AWS API Call via CloudTrail" for
-  UpdateContactFlowContent, CreateContactFlow, PublishFlowVersion,
-  UpdateContactFlowModuleContent, CreateContactFlowModule,
-  UpdateViewContent, CreateView. The instance ID always comes from the event.
+Trigger sources:
+  * EventBridge rule on ``aws.connect`` / "AWS API Call via CloudTrail" for
+    UpdateContactFlowContent, CreateContactFlow, PublishFlowVersion,
+    UpdateContactFlowModuleContent, CreateContactFlowModule,
+    UpdateViewContent, CreateView. The instance ID always comes from the event.
+  * Direct invoke ``{"action": "bulk_export", "resource_types": [...]}``
+    (optional ``instance_id``, default ``CONNECT_INSTANCE_ID``; all three
+    types by default) - the reconciliation schedule, an operator, or this
+    function itself continuing a bulk run (``continuation``).
 
 Delegates to: event_router (routing, IDs, bulk triggers, deletion mirroring),
 flow_exporter (Describe, substitution, S3, Git), bulk_exporter (via
 event_router), bitbucket_publisher / codecommit_publisher (Git).
 
 Environment variables:
-  S3_BUCKET (required), INFRA_ENV (required), S3_PREFIX, AWS_REGION,
+  S3_BUCKET (required), INFRA_ENV (required), S3_PREFIX, AWS_REGION, CONNECT_INSTANCE_ID,
   ENABLE_ARN_SUBSTITUTION, STRICT_ARN_SUBSTITUTION, MIRROR_DELETIONS,
   BULK_EXPORT_TRIGGER_NAME, MODULE_BULK_EXPORT_TRIGGER_NAME,
   VIEW_BULK_EXPORT_TRIGGER_NAME, HTTPS_PROXY, HTTP_PROXY, NO_PROXY, LOG_LEVEL,
@@ -34,6 +38,8 @@ Responsibilities:
   - _build_response               : uniform {statusCode, body}
   - _audit_text                   : bounded, stripped string from the event (or None)
   - _event_audit                  : changed_by / source_event_time / source_event_id of an event
+  - _bulk_instance_id             : instance of a bulk_export request (payload vs CONNECT_INSTANCE_ID)
+  - _handle_bulk_export_request   : validate and run a direct-invoke bulk export
   - _handle_cloudtrail_event      : CloudTrail event -> bulk or single export
   - handler                       : Lambda entry point
 """
@@ -41,7 +47,8 @@ Responsibilities:
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _setup_proxy_environment() -> None:
@@ -91,7 +98,9 @@ _setup_proxy_environment()
 
 from botocore.exceptions import ClientError  # noqa: E402
 
+import bulk_exporter  # noqa: E402
 from connect_api_client import _get_boto3_clients  # noqa: E402
+from connect_template import PROMOTABLE_TYPES  # noqa: E402
 from event_router import (  # noqa: E402
     SUPPORTED_EVENT_NAMES,
     _is_export_excluded,
@@ -108,6 +117,8 @@ logging.getLogger().setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
 _REQUIRED_ENV = ("S3_BUCKET", "INFRA_ENV")
 _EXPORTABLE_TYPES = ("contact_flow", "contact_flow_module", "view")
 _MAX_AUDIT_CHARS = 1024
+_BULK_ACTION = "bulk_export"
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
 def _validate_environment() -> List[str]:
@@ -158,7 +169,61 @@ def _event_audit(event: Dict[str, Any]) -> Dict[str, Optional[str]]:
     }
 
 
-def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
+def _bulk_instance_id(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """``(instance_id, error)`` of a bulk_export request.
+
+    ``CONNECT_INSTANCE_ID`` is the exporter's own source instance; a payload
+    ``instance_id`` must match it when both are set, so an invoker cannot
+    export another instance into this environment's folders.
+    """
+    configured = os.environ.get("CONNECT_INSTANCE_ID", "").strip()
+    requested = event.get("instance_id")
+    if requested is not None and not (isinstance(requested, str) and _UUID_RE.fullmatch(requested.strip())):
+        return None, "instance_id must be a Connect instance ID (UUID)"
+    requested = requested.strip() if requested else None
+    if configured and requested and requested.lower() != configured.lower():
+        return None, "instance_id does not match CONNECT_INSTANCE_ID"
+    instance_id = requested or configured
+    if not instance_id:
+        return None, "instance_id is required (or set CONNECT_INSTANCE_ID on the exporter)"
+    return instance_id, None
+
+
+def _handle_bulk_export_request(event: Dict[str, Any], context: Optional[Any]) -> Dict[str, Any]:
+    """Direct invoke ``{"action": "bulk_export", ...}``: validate every field, then run the bulk export.
+
+    The payload is a trust boundary (anyone allowed to invoke the function can
+    send one): unknown resource types, a foreign instance or a malformed
+    continuation are rejected with 400 before anything is listed.
+    """
+    types = event.get("resource_types", list(PROMOTABLE_TYPES))
+    if not (isinstance(types, list) and types and all(t in _EXPORTABLE_TYPES for t in types)):
+        return _build_response(
+            400, {"success": False, "error": f"resource_types must be a non-empty list of {list(_EXPORTABLE_TYPES)}"}
+        )
+    types = list(dict.fromkeys(types))
+    instance_id, error = _bulk_instance_id(event)
+    if error:
+        return _build_response(400, {"success": False, "error": error})
+    trigger_name = event.get("trigger_name") or ""
+    if not isinstance(trigger_name, str) or len(trigger_name) > _MAX_AUDIT_CHARS:
+        return _build_response(400, {"success": False, "error": "trigger_name must be a string"})
+    continuation = None
+    if event.get("continuation") is not None:
+        try:
+            continuation = bulk_exporter.parse_continuation(event["continuation"], types)
+        except ValueError as exc:
+            return _build_response(400, {"success": False, "error": f"invalid continuation: {exc}"})
+    logger.info(
+        "Bulk export of %s in %s (round %s)", types, instance_id, continuation["round"] if continuation else 1
+    )
+    run = bulk_exporter.run_bulk_export(
+        _get_boto3_clients()[0], instance_id, types, context, "BulkExport", trigger_name, continuation
+    )
+    return _build_response(200 if run["success"] and not run["incomplete"] else 207, run)
+
+
+def _handle_cloudtrail_event(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, Any]:
     """Export the resource named by a CloudTrail event, or run a bulk trigger.
 
     The resource is described once and the result reused: the name decides
@@ -199,9 +264,10 @@ def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
         raise
 
     name = resolved[1] or ""
-    bulk_summary = _maybe_dispatch_bulk_export(name, instance_id, event_name)
+    bulk_summary = _maybe_dispatch_bulk_export(name, instance_id, event_name, context)
     if bulk_summary is not None:
-        return _build_response(200 if bulk_summary["success"] else 207, bulk_summary)
+        finished = bulk_summary["success"] and not bulk_summary.get("incomplete")
+        return _build_response(200 if finished else 207, bulk_summary)
     if _is_export_excluded(name):
         # Defensive: a trigger-shaped name that dispatched nothing is still never exported.
         return _build_response(200, {"success": True, "skipped": True, "reason": "bulk trigger resource"})
@@ -241,6 +307,11 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
                 "missing": missing,
             },
         )
+    if isinstance(event, dict) and "action" in event:
+        if event.get("action") != _BULK_ACTION:
+            logger.warning("Ignoring unsupported action: %s", str(event.get("action"))[:200])
+            return _build_response(400, {"success": False, "error": "Unsupported action"})
+        return _handle_bulk_export_request(event, context)
     detail = event.get("detail") if isinstance(event, dict) else None
     if not (
         isinstance(event, dict)
@@ -252,7 +323,7 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
         return _build_response(400, {"success": False, "error": "Unsupported event"})
     logger.info("Handling %s (request %s, event %s)", detail.get("eventName"), request_id, event.get("id"))
     try:
-        return _handle_cloudtrail_event(event)
+        return _handle_cloudtrail_event(event, context)
     except UnresolvedResourceError as exc:
         logger.error(
             "Export failed in strict mode: placeholder=%s resource=%s instance=%s: %s",

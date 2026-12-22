@@ -241,6 +241,35 @@ def test_only_the_named_folder_is_touched(repo):
     assert "views/V.json" in repo.commits[-1][1]
 
 
+def test_mirror_deletions_never_touch_releases_or_other_human_files(repo):
+    _seed(repo, ["Keep", "Gone"])
+    cc.push_manifest_to_codecommit(_entries("contact_flow", "Keep"), "dev01", IID, "t1")
+    files = repo._files()
+    files.update({"releases/R1.json": b"{}", "contact-flows/notes.txt": b"x", "contact-flows/sub/X.json": b"{}"})
+    repo.commits.append(("c-human", files))
+    for resource_type in ("contact_flow", "contact_flow_module", "view"):
+        cc.delete_stale_from_codecommit(resource_type, ["Keep"], "dev01", IID, "ts")
+    remaining = set(repo.commits[-1][1])
+    assert {"releases/R1.json", "manifest.json", "contact-flows/notes.txt", "contact-flows/sub/X.json"} <= remaining
+    assert "contact-flows/Gone.json" not in remaining and "contact-flows/Keep.json" in remaining
+
+
+def test_mirror_deletions_ignore_listing_entries_outside_the_folder(repo, monkeypatch):
+    _seed(repo, ["A"])
+    files = repo._files()
+    files["releases/R1.json"] = b"{}"
+    repo.commits.append(("c-human", files))
+    forged = [
+        {"relativePath": "../releases/R1.json", "absolutePath": "releases/R1.json"},
+        {"relativePath": "R1.json", "absolutePath": "releases/R1.json"},
+        {"relativePath": "A.json", "absolutePath": "contact-flows/A.json"},
+    ]
+    monkeypatch.setattr(repo, "get_folder", lambda **kw: {"files": forged})
+    result = cc.delete_stale_from_codecommit("contact_flow", ["Other"], "dev01", IID, "ts")
+    assert result["deleted"] == ["contact-flows/A.json"]
+    assert "releases/R1.json" in repo.commits[-1][1]
+
+
 def test_large_prunes_are_batched_under_the_api_limit(repo, monkeypatch):
     monkeypatch.setattr(cc, "_DELETE_BATCH", 2)
     _seed(repo, ["A", "B", "C", "D", "E"])
