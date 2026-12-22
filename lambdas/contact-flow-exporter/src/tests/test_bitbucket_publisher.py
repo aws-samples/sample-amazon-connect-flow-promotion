@@ -32,7 +32,9 @@ from dulwich import porcelain
 from dulwich.repo import Repo
 
 import bitbucket_publisher as bp
+import connect_template
 from conftest import IID
+from connect_template import make_placeholder
 
 FLOW_PAYLOAD = {
     "resource_name": "FL-IVR-AgentHold",
@@ -118,8 +120,52 @@ def _failing_push(monkeypatch, message, times=None, calls=None):
 # --------------------------------------------------------------- payload shape
 def test_wrapped_format_carries_specific_flow_type():
     wrapped = bp._extract_flow_content("contact_flow", FLOW_PAYLOAD)
-    assert set(wrapped) == {"resource_name", "resource_type", "type", "description", "content"}
+    assert list(wrapped) == [
+        "schema_version",
+        "resource_name",
+        "resource_type",
+        "type",
+        "status",
+        "description",
+        "references",
+        "content",
+    ]
     assert wrapped["type"] == "AGENT_HOLD"
+
+
+def test_wrapped_format_is_schema_v2_with_status_and_decoded_references():
+    queue = make_placeholder("queue", "Sales")
+    settings_ph = make_placeholder("lambda", "dev01-auth")
+    payload = dict(FLOW_PAYLOAD, status="SAVED", content={"Actions": [{"Parameters": {"QueueId": queue}}]})
+    wrapped = bp._extract_flow_content("contact_flow", payload)
+    assert wrapped["schema_version"] == 2 and connect_template.schema_version_of(wrapped) == 2
+    assert wrapped["status"] == "SAVED" and connect_template.is_unpublished(wrapped)
+    assert wrapped["references"] == {queue: {"type": "queue", "name": "Sales"}}
+    # A payload without a status is a published export (the readers' rule for templates without one).
+    assert bp._extract_flow_content("view", {"resource_name": "v", "content": {}})["status"] == "PUBLISHED"
+    # Module settings placeholders are part of a module's references.
+    module = bp._extract_flow_content("contact_flow_module", dict(MODULE_PAYLOAD, module_settings=settings_ph))
+    assert module["references"] == {settings_ph: {"type": "lambda", "name": "dev01-auth"}}
+    # References the exporter computed travel unchanged.
+    given = {"${x}": {"type": "queue", "name": "Q"}}
+    assert bp._extract_flow_content("contact_flow", dict(FLOW_PAYLOAD, references=given))["references"] == given
+
+
+def test_export_commit_message_carries_audit_trailers_and_drops_control_chars():
+    payload = dict(
+        FLOW_PAYLOAD,
+        changed_by="arn:aws:sts::123456789012:assumed-role/Admin/jane\nInjected: yes",
+        source_event_id="ev-1",
+    )
+    message = bp._export_commit_message("contact_flow", "F", payload, "dev01", IID)
+    subject, _, trailers = message.partition("\n\n")
+    assert subject == f"export(contact_flow): F [dev01/{IID}]"
+    assert trailers.splitlines() == [
+        "Changed-by: arn:aws:sts::123456789012:assumed-role/Admin/janeInjected: yes",
+        "Event-id: ev-1",
+    ]
+    # No audit fields (bulk exports): subject only, no empty trailer block.
+    assert bp._export_commit_message("view", "V", {}, "dev01", IID) == f"export(view): V [dev01/{IID}]"
 
 
 def test_wrapped_format_module_extras_only_for_modules():
@@ -219,6 +265,16 @@ def test_push_writes_wrapped_file_to_remote(remote, tmp_path):
     clone = _remote_files(remote, tmp_path)
     doc = json.loads((clone / "contact-flows" / "FL-IVR-AgentHold.json").read_text())
     assert doc["type"] == "AGENT_HOLD" and doc["resource_type"] == "contact_flow"
+
+
+def test_single_export_commit_records_author_and_event_trailers(remote):
+    payload = dict(FLOW_PAYLOAD, changed_by="arn:aws:sts::123456789012:assumed-role/Admin/jane", source_event_id="e-1")
+    result = bp.push_to_bitbucket("contact_flow", "F", payload, IID, "dev01")
+    message = remote.repo[result["commit"].encode("ascii")].message.decode("utf-8")
+    assert message.splitlines()[-2:] == [
+        "Changed-by: arn:aws:sts::123456789012:assumed-role/Admin/jane",
+        "Event-id: e-1",
+    ]
 
 
 def test_push_unchanged_content_is_noop(remote):

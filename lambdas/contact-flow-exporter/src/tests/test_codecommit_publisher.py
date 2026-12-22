@@ -13,6 +13,7 @@ import json
 import pytest
 from botocore.exceptions import ClientError
 
+import bitbucket_publisher
 import bulk_exporter
 import codecommit_publisher as cc
 import event_router
@@ -120,7 +121,9 @@ def test_layout_and_document_match_the_bitbucket_publisher(repo):
     r = cc.push_to_codecommit("contact_flow", "My Flow/v2", payload("My Flow/v2", "AGENT_HOLD"), IID, "dev01")
     assert r["success"] and r["changed"] and r["path"] == "contact-flows/My_Flow-v2.json"
     doc = repo.stored("contact-flows/My_Flow-v2.json")
-    assert doc["type"] == "AGENT_HOLD" and set(doc) == {"resource_name", "resource_type", "type", "description", "content"}
+    assert doc["type"] == "AGENT_HOLD"
+    assert doc == bitbucket_publisher._extract_flow_content("contact_flow", payload("My Flow/v2", "AGENT_HOLD"))
+    assert doc["schema_version"] == 2 and doc["status"] == "PUBLISHED" and doc["references"] == {}
     # modules and views land in their own folders with the specific type
     cc.push_to_codecommit("contact_flow_module", "M", payload("M", module_settings="{}"), IID, "dev01")
     cc.push_to_codecommit("view", "V", payload("V"), IID, "dev01")
@@ -133,6 +136,14 @@ def test_first_commit_to_an_empty_repository_has_no_parent(repo):
     cc.push_to_codecommit("contact_flow", "F", payload("F"), IID, "dev01")
     assert "parentCommitId" not in repo.put_calls[0]
     assert repo.put_calls[0]["commitMessage"] == f"export(contact_flow): F [dev01/{IID}]"
+
+
+def test_single_export_commit_records_author_and_event_trailers(repo):
+    audited = payload("F", changed_by="arn:aws:iam::123456789012:user/jane", source_event_id="e-1")
+    cc.push_to_codecommit("contact_flow", "F", audited, IID, "dev01")
+    assert repo.put_calls[0]["commitMessage"] == (
+        f"export(contact_flow): F [dev01/{IID}]\n\nChanged-by: arn:aws:iam::123456789012:user/jane\nEvent-id: e-1"
+    )
 
 
 def test_identical_content_makes_no_new_commit(repo):

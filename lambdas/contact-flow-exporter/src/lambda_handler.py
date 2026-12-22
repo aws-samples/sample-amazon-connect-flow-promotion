@@ -5,9 +5,10 @@
 lambda_handler.py — Contact Flow Exporter (Lambda entry point)
 
 Routes CloudTrail-via-EventBridge Connect events to the exporter: extract the
-resource IDs, obtain the resource's content and name (from the event when
-CloudTrail carried them, else via Describe), then either run a bulk export
-(bulk-trigger names) or export the single resource to S3 + Git.
+resource IDs, Describe the resource (the event is only a trigger - its
+request content is never exported), then either run a bulk export
+(bulk-trigger names) or export the single resource to S3 + Git with the
+event's author, time and ID as audit fields.
 
 Trigger source:
   EventBridge rule on ``aws.connect`` / "AWS API Call via CloudTrail" for
@@ -16,7 +17,7 @@ Trigger source:
   UpdateViewContent, CreateView. The instance ID always comes from the event.
 
 Delegates to: event_router (routing, IDs, bulk triggers, deletion mirroring),
-flow_exporter (content sourcing, substitution, S3, Git), bulk_exporter (via
+flow_exporter (Describe, substitution, S3, Git), bulk_exporter (via
 event_router), bitbucket_publisher / codecommit_publisher (Git).
 
 Environment variables:
@@ -31,8 +32,8 @@ Responsibilities:
   - _setup_proxy_environment      : proxy vars + OVERWRITE NO_PROXY (before boto3 import)
   - _validate_environment         : list missing required env vars
   - _build_response               : uniform {statusCode, body}
-  - _extract_event_content        : non-redacted content from the CloudTrail request
-  - _extract_event_resource_name  : resource name when the request carries it
+  - _audit_text                   : bounded, stripped string from the event (or None)
+  - _event_audit                  : changed_by / source_event_time / source_event_id of an event
   - _handle_cloudtrail_event      : CloudTrail event -> bulk or single export
   - handler                       : Lambda entry point
 """
@@ -98,7 +99,7 @@ from event_router import (  # noqa: E402
     determine_resource_type,
     extract_resource_ids,
 )
-from flow_exporter import _get_resource_content, export_resource  # noqa: E402
+from flow_exporter import _describe_resource_full, export_resource  # noqa: E402
 from resource_resolvers import UnresolvedResourceError  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -106,7 +107,7 @@ logging.getLogger().setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
 
 _REQUIRED_ENV = ("S3_BUCKET", "INFRA_ENV")
 _EXPORTABLE_TYPES = ("contact_flow", "contact_flow_module", "view")
-_REDACTED_MARKER = "HIDDEN_DUE_TO_SECURITY_REASONS"
+_MAX_AUDIT_CHARS = 1024
 
 
 def _validate_environment() -> List[str]:
@@ -129,49 +130,38 @@ def _build_response(status: int, body: Dict[str, Any]) -> Dict[str, Any]:
     return {"statusCode": status, "body": body}
 
 
-def _extract_event_content(detail: Dict[str, Any]) -> Optional[Any]:
-    """Return content from the CloudTrail request if it was not redacted.
+def _audit_text(value: Any) -> Optional[str]:
+    """A stripped, length-capped string from the event, or None.
 
-    CloudTrail frequently replaces large or sensitive parameters with a
-    marker; in that case (or when the value is not valid JSON) None is
-    returned and the exporter falls back to Describe. View content arrives
-    as an object, flow/module content as a JSON string.
+    CloudTrail fields are untrusted input that end up in S3 and in commit
+    messages; anything that is not a non-empty string is dropped.
     """
-    req = detail.get("requestParameters") or {}
-    if not isinstance(req, dict):
+    if not isinstance(value, str) or not value.strip():
         return None
-    content = req.get("content") or req.get("Content")
-    if content is None:
-        return None
-    if isinstance(content, str):
-        if _REDACTED_MARKER in content:
-            logger.info("CloudTrail redacted the content parameter; Describe will be used")
-            return None
-        try:
-            return json.loads(content)
-        except ValueError:
-            logger.warning("CloudTrail content is not valid JSON; Describe will be used")
-            return None
-    return content if isinstance(content, dict) else None
+    return value.strip()[:_MAX_AUDIT_CHARS]
 
 
-def _extract_event_resource_name(detail: Dict[str, Any]) -> Optional[str]:
-    """Resource name when the request carries it (Create* calls do; Update* do not).
+def _event_audit(event: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """``changed_by`` / ``source_event_time`` / ``source_event_id`` of a CloudTrail event.
 
-    With both content and name in the event no Describe call is needed at
-    all (content path 1 in ``flow_exporter``).
+    ``changed_by`` is the caller's ``userIdentity.arn`` (for a console user an
+    ``assumed-role/<role>/<session>`` ARN naming the person). The CloudTrail
+    ``eventID`` / ``eventTime`` are preferred over the EventBridge envelope's
+    ``id`` / ``time`` because CloudTrail event history can be searched by them.
     """
-    req = detail.get("requestParameters") or {}
-    if not isinstance(req, dict):
-        return None
-    name = req.get("name") or req.get("Name")
-    return name.strip() if isinstance(name, str) and name.strip() else None
+    detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+    identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
+    return {
+        "changed_by": _audit_text(identity.get("arn")),
+        "source_event_time": _audit_text(detail.get("eventTime")) or _audit_text(event.get("time")),
+        "source_event_id": _audit_text(detail.get("eventID")) or _audit_text(event.get("id")),
+    }
 
 
 def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
     """Export the resource named by a CloudTrail event, or run a bulk trigger.
 
-    The content/name triple is obtained once and reused: the name decides
+    The resource is described once and the result reused: the name decides
     whether this is a bulk trigger, and the same triple is handed to
     ``export_resource`` so no second Describe is made.
     """
@@ -200,20 +190,8 @@ def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
             400, {"success": False, "error": "Could not extract instance/resource ID", "event_name": event_name}
         )
     connect_client = _get_boto3_clients()[0]
-    event_content = _extract_event_content(detail)
-    event_resource_name = _extract_event_resource_name(detail)
-    request = detail.get("requestParameters") if isinstance(detail.get("requestParameters"), dict) else {}
     try:
-        resolved = _get_resource_content(
-            event_content,
-            event_resource_name,
-            event_name,
-            instance_id,
-            resource_id,
-            resource_type,
-            connect_client,
-            request,
-        )
+        resolved = _describe_resource_full(instance_id, resource_id, resource_type, connect_client)
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
             # Deleted between the event and our Describe - nothing to export.
@@ -230,7 +208,13 @@ def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
 
     logger.info("Exporting %s %s (%s) from %s into %s/", resource_type, name, resource_id, event_name, folder)
     result = export_resource(
-        event_name, resource_type, instance_id, resource_id, connect_client=connect_client, resolved=resolved
+        event_name,
+        resource_type,
+        instance_id,
+        resource_id,
+        connect_client=connect_client,
+        resolved=resolved,
+        audit=_event_audit(event),
     )
     return _build_response(200, result)
 

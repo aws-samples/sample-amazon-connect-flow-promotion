@@ -54,7 +54,14 @@ import secrets
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from bitbucket_publisher import _DEFAULT_AUTHOR, _FALSEY, _FOLDERS, _MANIFEST_PATH, _extract_flow_content
+from bitbucket_publisher import (
+    _DEFAULT_AUTHOR,
+    _FALSEY,
+    _FOLDERS,
+    _MANIFEST_PATH,
+    _export_commit_message,
+    _extract_flow_content,
+)
 from connect_template import git_file_name
 
 logger = logging.getLogger(__name__)
@@ -217,7 +224,7 @@ def push_to_codecommit(
         path = f"{folder}/{git_file_name(flow_name)}"
         document = _extract_flow_content(resource_type, payload)
         body = (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-        message = f"export({resource_type}): {flow_name} [{env_name}/{instance_id}]"
+        message = _export_commit_message(resource_type, flow_name, payload, env_name, instance_id)
         result = _put_file(settings[0], settings[1], path, body, message)
         result["path"] = path
         return result

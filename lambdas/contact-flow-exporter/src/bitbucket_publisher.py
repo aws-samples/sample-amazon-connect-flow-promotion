@@ -44,7 +44,8 @@ Environment variables:
   BITBUCKET_GIT_AUTHOR        : ``Name <email>`` for commits
   MIRROR_DELETIONS            : gate for delete_stale_from_bitbucket (default ``true``)
 
-Repository layout written by this module (consumed by the importer):
+Repository layout written by this module (consumed by the importer and the
+pipeline; every document is a template schema v2 - see ``_extract_flow_content``):
 
   contact-flows/<Name>.json         one wrapped document per contact flow
   contact-flow-modules/<Name>.json  one wrapped document per flow module
@@ -70,17 +71,21 @@ import shutil
 import ssl
 import tempfile
 import urllib.request
+import re
 import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse, urlunparse
 
-from connect_template import FOLDERS, git_file_name
+from arn_substitution import template_references
+from connect_template import FOLDERS, SCHEMA_VERSION, STATUS_PUBLISHED, git_file_name
 
 logger = logging.getLogger(__name__)
 
 #: Resource type -> repository folder (the shared contract in ``connect_template``).
 _FOLDERS: Dict[str, str] = dict(FOLDERS)
 _MANIFEST_PATH = "manifest.json"
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_TRAILER_CHARS = 512
 _DEFAULT_REPO_DIRNAME = "connect-export-repo"
 _DEFAULT_AUTHOR = "Connect Flow Exporter <connect-flow-exporter@noreply.local>"
 _BUNDLED_CA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs", "custom-ca-bundle.pem")
@@ -569,12 +574,15 @@ def _write_commit_push_with_reclone(url: str, mutate: Callable[[Any], List[str]]
 
 
 def _extract_flow_content(resource_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Build the wrapped Git document the importer consumes (the exporter/importer contract).
+    """Build the wrapped Git document (template schema v2, the exporter/importer/pipeline contract).
 
     ``type`` is the SPECIFIC ContactFlowType for flows - importing an
-    AGENT_HOLD flow as CONTACT_FLOW fails. Module ``module_settings`` and
-    ``external_invocation_configuration`` live OUTSIDE Content and are only
-    emitted for modules, and only when present.
+    AGENT_HOLD flow as CONTACT_FLOW fails. ``status`` is Connect's status of
+    the exported content (``SAVED`` = never published), which the importer
+    and the pipeline use to refuse drafts. ``references`` is the decoded list
+    of placeholders, taken from the payload or derived from its content.
+    Module ``module_settings`` and ``external_invocation_configuration`` live
+    OUTSIDE Content and are only emitted for modules, and only when present.
     """
     if resource_type == "contact_flow_module":
         flow_type = "CONTACT_FLOW_MODULE"
@@ -582,19 +590,61 @@ def _extract_flow_content(resource_type: str, payload: Dict[str, Any]) -> Dict[s
         flow_type = "VIEW"
     else:
         flow_type = payload.get("contact_flow_type") or payload.get("type") or "CONTACT_FLOW"
+    settings = payload.get("module_settings") if resource_type == "contact_flow_module" else None
+    references = payload.get("references")
+    if not isinstance(references, dict):
+        references = template_references(payload.get("content"), settings)
     wrapped: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
         "resource_name": payload.get("resource_name"),
         "resource_type": resource_type,
         "type": flow_type,
+        "status": payload.get("status") or STATUS_PUBLISHED,
         "description": payload.get("description") or "",
+        "references": references,
         "content": payload.get("content"),
     }
     if resource_type == "contact_flow_module":
-        if payload.get("module_settings") not in (None, ""):
-            wrapped["module_settings"] = payload["module_settings"]
+        if settings not in (None, ""):
+            wrapped["module_settings"] = settings
         if payload.get("external_invocation_configuration") not in (None, {}):
             wrapped["external_invocation_configuration"] = payload["external_invocation_configuration"]
     return wrapped
+
+
+def _trailer_value(value: Any) -> Optional[str]:
+    """``value`` made safe for a commit-message trailer, or None when empty.
+
+    The values come from the CloudTrail event (untrusted input): control
+    characters are removed so a value can never start a new trailer or
+    paragraph, and the length is capped.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = _CONTROL_CHARS.sub("", value).strip()
+    return cleaned[:_MAX_TRAILER_CHARS] or None
+
+
+def _export_commit_message(
+    resource_type: str, flow_name: str, payload: Dict[str, Any], env_name: str, instance_id: str
+) -> str:
+    """Commit message of a single-resource export: subject plus ``Changed-by`` / ``Event-id`` trailers.
+
+    The trailers put the human author and the CloudTrail event into ``git log``
+    (``git log --format='%(trailers:key=Changed-by)'``). Only the trailers the
+    payload carries are written - bulk exports have no author, so none.
+    Shared by both publishers so their history reads the same.
+    """
+    subject = f"export({resource_type}): {flow_name} [{env_name}/{instance_id}]"
+    trailers = [
+        f"{label}: {value}"
+        for label, value in (
+            ("Changed-by", _trailer_value(payload.get("changed_by"))),
+            ("Event-id", _trailer_value(payload.get("source_event_id"))),
+        )
+        if value
+    ]
+    return subject + ("\n\n" + "\n".join(trailers) if trailers else "")
 
 
 # ==========================================================================
@@ -647,7 +697,7 @@ def push_to_bitbucket(
             ]
 
         url = _auth_url(*_ensure_credentials()) if _auth_url().startswith(("http://", "https://")) else _auth_url()
-        message = f"export({resource_type}): {flow_name} [{env_name}/{instance_id}]"
+        message = _export_commit_message(resource_type, flow_name, payload, env_name, instance_id)
         result = _write_commit_push_with_reclone(url, stage, message)
         result["path"] = path
         return result

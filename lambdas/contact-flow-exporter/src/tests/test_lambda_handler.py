@@ -30,6 +30,7 @@ from moto import mock_aws
 import bitbucket_publisher
 import bulk_exporter
 import connect_api_client
+import connect_template
 import flow_exporter
 import lambda_handler
 from arn_substitution import UnresolvedResourceError, _make_placeholder
@@ -222,6 +223,7 @@ def test_single_export_writes_portable_payload_to_s3(s3, connect):
     assert len(keys) == 1
     assert keys[0].startswith(f"connect-exports/contact-flows/dev01/{IID}/Main_Inbound_Flow_")
     payload = json.loads(s3.get_object(Bucket="export-bucket", Key=keys[0])["Body"].read())
+    assert payload["schema_version"] == 2 and payload["status"] == "PUBLISHED"
     assert payload["contact_flow_type"] == "CUSTOMER_QUEUE"
     assert payload["arn_substitutions"] == {"queue": 1, "lambda": 1}
     assert payload["content_source"] == "describe_api"
@@ -290,12 +292,147 @@ def test_codecommit_failure_never_fails_the_export(s3, connect, monkeypatch):
     assert len(_objects(s3)) == 1
 
 
-def test_event_content_used_only_when_not_redacted(s3, connect):
+def _payload(s3, key):
+    return json.loads(s3.get_object(Bucket="export-bucket", Key=key)["Body"].read())
+
+
+def _audited_event(rid=FID, event_id="ev-1", when="2026-01-01T10:00:00Z", **request):
+    event = _event(rid=rid, **request)
+    event["id"] = "eventbridge-envelope-id"
+    event["detail"].update(
+        {
+            "eventID": event_id,
+            "eventTime": when,
+            "userIdentity": {"arn": "arn:aws:sts::123456789012:assumed-role/ConnectAdmin/jane.doe"},
+        }
+    )
+    return event
+
+
+def test_event_request_content_is_never_exported(s3, connect):
+    """The CloudTrail request content is a stale snapshot of one save; only Describe is exported."""
     connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
-    resp = lambda_handler.handler(_event(content=_flow_content()))
-    assert resp["body"]["content_source"] == "cloudtrail_event"
-    resp = lambda_handler.handler(_event(content="HIDDEN_DUE_TO_SECURITY_REASONS"))
-    assert resp["body"]["content_source"] == "describe_api"
+    stale = _flow_content(connect_arn("queue", "bbbbbbbb-0000-0000-0000-000000000000"))
+    # Strict mode would raise on the stale content's unknown queue had it been used.
+    resp = lambda_handler.handler(_event(content=stale, name="F"))
+    assert resp["statusCode"] == 200 and resp["body"]["content_source"] == "describe_api"
+    content = json.dumps(_payload(s3, resp["body"]["s3_key"])["content"])
+    assert _make_placeholder("queue", "Sales") in content and "bbbbbbbb" not in content
+
+
+def test_reordered_events_converge_to_the_describe_state(s3, connect, monkeypatch):
+    """Save 1 and save 2 delivered in reverse order (async retry): S3 and Git end at the current state."""
+    import codecommit_publisher
+    from test_codecommit_publisher import FakeCodeCommit
+
+    repo = FakeCodeCommit()
+    monkeypatch.setattr(codecommit_publisher, "_client", repo)
+    monkeypatch.setenv("CODECOMMIT_REPOSITORY", "flows")
+    first_save = _flow_content(connect_arn("queue", "bbbbbbbb-0000-0000-0000-000000000000"))
+    current = _flow_content()  # save 2 is what Connect holds now
+    connect(flows={FID: {"Name": "Main IVR", "Type": "CONTACT_FLOW", "Content": current}})
+    timestamps = iter(["20260101T100002Z", "20260101T100003Z"])
+    real_export = flow_exporter.export_resource
+    monkeypatch.setattr(
+        lambda_handler, "export_resource", lambda *a, **k: real_export(*a, **dict(k, timestamp=next(timestamps)))
+    )
+    late_second = lambda_handler.handler(_audited_event(event_id="save-2", content=current))
+    late_first = lambda_handler.handler(_audited_event(event_id="save-1", content=first_save))
+    assert late_second["statusCode"] == late_first["statusCode"] == 200
+    newest = late_first["body"]["s3_key"]
+    assert newest == max(_objects(s3))  # what the importer selects
+    newest_content = _payload(s3, newest)["content"]
+    assert newest_content == _payload(s3, late_second["body"]["s3_key"])["content"]
+    assert _make_placeholder("queue", "Sales") in json.dumps(newest_content)
+    assert "bbbbbbbb" not in json.dumps(newest_content)
+    assert repo.stored("contact-flows/Main_IVR.json")["content"] == newest_content
+    assert len(repo.commits) == 1  # the late, older event found Git already current: no commit
+
+
+def test_published_flow_is_described_by_bare_id_only(s3, connect):
+    """A ``:$SAVED`` qualifier in the event is stripped: once published, drafts are never exported."""
+    flow = {"Name": "F", "Type": "CONTACT_FLOW", "Status": "PUBLISHED", "Content": _flow_content()}
+    client = connect(flows={FID: flow})
+    resp = lambda_handler.handler(_event(contactFlowId=f"{FID}:$SAVED"))
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "PUBLISHED"
+    assert [c.kwargs["ContactFlowId"] for c in client.describe_contact_flow.call_args_list] == [FID]
+
+
+def test_saved_only_flow_exports_with_status_saved(s3, connect, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        flow_exporter, "push_to_bitbucket", lambda rtype, name, doc, *a: captured.update(doc) or {"success": True}
+    )
+    connect(flows={FID: {"Name": "Draft", "Type": "CONTACT_FLOW", "Status": "SAVED", "Content": _flow_content()}})
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "SAVED"
+    assert _payload(s3, resp["body"]["s3_key"])["status"] == "SAVED"
+    document = bitbucket_publisher._extract_flow_content("contact_flow", captured)
+    assert document["status"] == "SAVED" and connect_template.is_unpublished(document)
+
+
+def test_never_published_flow_reads_saved_content_and_records_saved(s3, connect):
+    """DescribeContactFlow may refuse a never-published flow; its saved content is then exported as SAVED."""
+    client = connect(flows={})
+    calls = []
+
+    def describe(InstanceId, ContactFlowId):
+        calls.append(ContactFlowId)
+        if ContactFlowId == FID:
+            raise ClientError({"Error": {"Code": "ContactFlowNotPublishedException", "Message": "x"}}, "Describe")
+        # Even if the response claimed PUBLISHED, a flow with no published content is a draft.
+        return {"ContactFlow": {"Id": FID, "Name": "Draft", "Type": "CONTACT_FLOW", "Status": "PUBLISHED",
+                                "Content": _flow_content()}}  # fmt: skip
+
+    client.describe_contact_flow.side_effect = describe
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "SAVED"
+    assert calls == [FID, f"{FID}:$SAVED"]
+
+
+def test_unpublished_view_exports_saved_content_and_deleted_view_is_404(s3, connect):
+    client = connect(views={})
+    saved = {"Id": "v1", "Name": "Draft View", "Status": "SAVED", "Content": {"Template": "{}", "Actions": []}}
+    deleted = set()
+
+    def describe_view(InstanceId, ViewId):
+        if ViewId == "v1:$SAVED" and "v1" not in deleted:
+            return {"View": saved}
+        raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "unpublished"}}, "DescribeView")
+
+    client.describe_view.side_effect = describe_view
+    event = _event("UpdateViewContent")
+    event["detail"]["requestParameters"] = {"instanceId": IID, "viewId": "v1"}
+    resp = lambda_handler.handler(event)
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "SAVED"
+    deleted.add("v1")
+    assert lambda_handler.handler(event)["statusCode"] == 404
+
+
+def test_s3_payload_is_schema_v2_with_audit_fields(s3, connect):
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    resp = lambda_handler.handler(_audited_event())
+    payload = _payload(s3, resp["body"]["s3_key"])
+    assert payload["schema_version"] == 2 and payload["status"] == "PUBLISHED"
+    assert payload["changed_by"] == "arn:aws:sts::123456789012:assumed-role/ConnectAdmin/jane.doe"
+    assert (payload["source_event_time"], payload["source_event_id"]) == ("2026-01-01T10:00:00Z", "ev-1")
+    assert payload["references"] == {
+        _make_placeholder("queue", "Sales"): {"type": "queue", "name": "Sales"},
+        _make_placeholder("lambda", "dev01-fn"): {"type": "lambda", "name": "dev01-fn"},
+    }
+    # Existing payload fields are kept for readers of schema v1.
+    for field in ("event_name", "resource_id", "resource_name", "exported_at", "arn_substitutions", "content_source"):
+        assert field in payload, field
+
+
+def test_audit_fields_fall_back_to_the_envelope_and_ignore_non_strings():
+    event = {"id": "eb-1", "time": "2026-01-01T00:00:00Z", "detail": {"userIdentity": {"arn": 42}}}
+    assert lambda_handler._event_audit(event) == {
+        "changed_by": None,
+        "source_event_time": "2026-01-01T00:00:00Z",
+        "source_event_id": "eb-1",
+    }
+    assert lambda_handler._event_audit({"detail": "x"})["changed_by"] is None
 
 
 def test_substitution_can_be_disabled(s3, connect, monkeypatch):

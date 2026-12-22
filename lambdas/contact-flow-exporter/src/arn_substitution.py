@@ -31,6 +31,7 @@ in the *source* instance after import.
 Responsibilities:
   - substitute_all_arns                      : run every pass, return (content, counts)
   - extract_substituted_variables            : list placeholders with decoded keys
+  - template_references                      : decoded ``references`` block of a template (schema v2)
   - get_registry / resolvable_types          : registry introspection
   - substitute_<type>_arns                   : single-token registry passes (back-compat)
   - substitute_flow_module_ids               : bare module UUIDs in InvokeFlowModule
@@ -46,7 +47,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from connect_template import decode_key, encode_key, make_placeholder
+from connect_template import build_references, decode_key, encode_key, make_placeholder
 from resource_resolvers import UnresolvedResourceError
 from resource_types import ARN_REGISTRY
 
@@ -353,7 +354,7 @@ def _metadata_pass(data: Any, ctx: Dict[str, Any]) -> None:
 
 
 # ==========================================================================
-# Public API (17)
+# Public API (18)
 # ==========================================================================
 def get_registry() -> List[Dict[str, Any]]:
     """Return a defensive copy of the registry (callers must not mutate it)."""
@@ -593,3 +594,16 @@ def extract_substituted_variables(content: Any) -> List[Dict[str, str]]:
         if key is not None:
             seen[placeholder] = {"placeholder": placeholder, "token": token, "key": key}
     return list(seen.values())
+
+
+def template_references(content: Any, module_settings: Any = None) -> Dict[str, Dict[str, Optional[str]]]:
+    """The decoded ``references`` block of a template: ``{placeholder: {"type", "name"}}``.
+
+    Covers every registry token, so a reviewer reads ``queue Sales`` in a Git
+    diff or an approval instead of base64. Module settings live outside
+    ``Content`` and are scanned too, because a module's interface can carry
+    placeholders of its own. The block is informational - readers ignore it.
+    """
+    tokens = [entry["token"] for entry in ARN_REGISTRY]
+    scanned = content if module_settings in (None, "") else [content, module_settings]
+    return build_references(scanned, tokens)
