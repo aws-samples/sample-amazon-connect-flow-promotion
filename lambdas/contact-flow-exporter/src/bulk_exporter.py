@@ -39,7 +39,7 @@ from bitbucket_publisher import push_manifest_to_bitbucket
 from codecommit_publisher import push_manifest_to_codecommit
 from data_table_resolver import _clear_resolver_cache, _get_resource_resolvers
 from event_router import _is_export_excluded, _maybe_mirror_deletions
-from flow_exporter import export_resource
+from flow_exporter import GitPublishError, export_resource
 from resource_resolvers import UnresolvedResourceError
 from connect_api_client import (
     _list_contact_flow_modules_paginated_with_retry,
@@ -159,6 +159,21 @@ def _export_single_flow(
         )
         result["duration_ms"] = int((time.monotonic() - started) * 1000)
         return result
+    except GitPublishError as exc:
+        # The S3 object exists; the failure is recorded (not raised) so one Git
+        # outage does not stop the bulk run, and the resource is kept for mirroring.
+        logger.error("Bulk export of %s %s: %s", resource_type, summary.get("name"), exc)
+        return {
+            "success": False,
+            "resource_type": resource_type,
+            "resource_id": summary.get("id"),
+            "resource_name": summary.get("name"),
+            "error": str(exc),
+            "error_type": "git_publish",
+            "s3_key": exc.result.get("s3_key"),
+            "git_publish_failures": exc.failures,
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        }
     except UnresolvedResourceError as exc:
         logger.error("Bulk export of %s %s blocked by strict mode: %s", resource_type, summary.get("name"), exc)
         error_type, error = "unresolved_resource", str(exc)

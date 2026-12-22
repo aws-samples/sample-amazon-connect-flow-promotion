@@ -99,7 +99,7 @@ from event_router import (  # noqa: E402
     determine_resource_type,
     extract_resource_ids,
 )
-from flow_exporter import _describe_resource_full, export_resource  # noqa: E402
+from flow_exporter import GitPublishError, _describe_resource_full, export_resource  # noqa: E402
 from resource_resolvers import UnresolvedResourceError  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -222,9 +222,11 @@ def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
 def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, Any]:
     """Lambda entry point.
 
-    ``UnresolvedResourceError`` (strict mode) propagates on purpose so the
-    invocation fails loudly and lands in the async-invoke DLQ / alarms; it is
-    logged first with the offending reference so the DLQ message is actionable.
+    ``UnresolvedResourceError`` (strict mode) and ``GitPublishError``
+    (``GIT_PUBLISH_REQUIRED``, raised after the S3 write) propagate on purpose
+    so the invocation fails loudly: Lambda retries it asynchronously and then
+    hands it to the DLQ / alarms. Both are logged first with what failed so
+    the DLQ message is actionable.
     """
     request_id = getattr(context, "aws_request_id", None)
     missing = _validate_environment()
@@ -259,4 +261,7 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
             getattr(exc, "instance_id", None),
             exc,
         )
+        raise
+    except GitPublishError as exc:
+        logger.error("Export failed: %s (raised for an async retry; GIT_PUBLISH_REQUIRED=true)", exc)
         raise

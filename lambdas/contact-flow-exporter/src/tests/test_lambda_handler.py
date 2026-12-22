@@ -280,16 +280,21 @@ def test_single_export_also_lands_in_codecommit_when_configured(s3, connect, mon
     assert len(_objects(s3)) == 1  # S3 remains the system of record
 
 
-def test_codecommit_failure_never_fails_the_export(s3, connect, monkeypatch):
+def test_codecommit_failure_raises_after_the_s3_write_unless_not_required(s3, connect, monkeypatch):
     import codecommit_publisher
     from test_codecommit_publisher import FakeCodeCommit
 
     monkeypatch.setattr(codecommit_publisher, "_client", FakeCodeCommit(exists=False))
     monkeypatch.setenv("CODECOMMIT_REPOSITORY", "flows")
     connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    with pytest.raises(flow_exporter.GitPublishError) as raised:
+        lambda_handler.handler(_event(contactFlowId=FID))
+    assert raised.value.result["codecommit"]["error_type"] == "codecommit_config"
+    assert _objects(s3) == [raised.value.result["s3_key"]]  # S3 (system of record) was written first
+    monkeypatch.setenv("GIT_PUBLISH_REQUIRED", "false")
     resp = lambda_handler.handler(_event(contactFlowId=FID))
     assert resp["statusCode"] == 200 and resp["body"]["codecommit"]["error_type"] == "codecommit_config"
-    assert len(_objects(s3)) == 1
+    assert resp["body"]["git_publish_failures"] == 1
 
 
 def _payload(s3, key):
@@ -451,8 +456,7 @@ def test_strict_mode_unresolved_fails_loudly(s3, connect):
     assert _objects(s3) == []
 
 
-def test_git_failure_does_not_fail_s3_export(s3, connect, monkeypatch):
-    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+def _failing_bitbucket(monkeypatch, message="network down"):
     monkeypatch.setenv("BITBUCKET_PUSH_ENABLED", "true")
     monkeypatch.setenv("BITBUCKET_BASE_URL", "https://bitbucket.example")
     monkeypatch.setenv("BITBUCKET_PROJECT", "p")
@@ -461,12 +465,71 @@ def test_git_failure_does_not_fail_s3_export(s3, connect, monkeypatch):
     monkeypatch.setattr(
         bitbucket_publisher,
         "_write_commit_push_with_reclone",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("network down")),
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError(message)),
     )
+
+
+def test_git_failure_raises_after_the_s3_object_exists(s3, connect, monkeypatch):
+    """The pipeline promotes from Git: a failed push must fail the invocation (async retry, then DLQ)."""
+    import codecommit_publisher
+    from test_codecommit_publisher import FakeCodeCommit
+
+    repo = FakeCodeCommit()
+    monkeypatch.setattr(codecommit_publisher, "_client", repo)
+    monkeypatch.setenv("CODECOMMIT_REPOSITORY", "flows")
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    _failing_bitbucket(monkeypatch)
+    with pytest.raises(flow_exporter.GitPublishError, match="bitbucket") as raised:
+        lambda_handler.handler(_event())
+    key = raised.value.result["s3_key"]
+    assert _objects(s3) == [key] and _payload(s3, key)["resource_name"] == "F"
+    assert raised.value.failures == 1
+    assert "contact-flows/F.json" in repo.commits[-1][1]  # the other publisher still ran
+
+
+def test_git_failure_is_reported_not_raised_when_not_required(s3, connect, monkeypatch):
+    monkeypatch.setenv("GIT_PUBLISH_REQUIRED", "false")
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    _failing_bitbucket(monkeypatch)
     resp = lambda_handler.handler(_event())
     assert resp["statusCode"] == 200 and resp["body"]["success"] is True
-    assert resp["body"]["git"]["success"] is False
+    assert resp["body"]["git"]["success"] is False and resp["body"]["git_publish_failures"] == 1
     assert len(_objects(s3)) == 1
+
+
+def test_captcha_lockout_is_counted_but_never_raised(s3, connect, monkeypatch):
+    """Retrying cannot clear a CAPTCHA lockout (it extends it), so it never fails the invocation."""
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    _failing_bitbucket(monkeypatch, "Authentication failed: CAPTCHA required")
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["git"]["error_type"] == "bitbucket_account_locked"
+    assert resp["body"]["git_publish_failures"] == 1
+
+
+def test_unconfigured_publishers_are_not_failures(s3, connect):
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["git_publish_failures"] == 0
+    assert resp["body"]["git"]["skipped"] and resp["body"]["codecommit"]["skipped"]
+
+
+def test_bulk_records_a_git_failure_and_carries_on(s3, connect, quiet_git, monkeypatch):
+    connect(flows=_bulk_flows())
+    real_push = flow_exporter.push_to_bitbucket
+
+    def push(rtype, name, *args):
+        if name == "FL-Hold":
+            return {"success": False, "error_type": "bitbucket_error", "error": "network down"}
+        return real_push(rtype, name, *args)
+
+    monkeypatch.setattr(flow_exporter, "push_to_bitbucket", push)
+    resp = lambda_handler.handler(_event(rid=TRIGGER_ID))
+    body = resp["body"]
+    assert resp["statusCode"] == 207 and body["exported"] == 2 and body["failed"] == 1
+    failure = body["failures"][0]
+    assert failure["error_type"] == "git_publish" and failure["resource_name"] == "FL-Hold"
+    assert "FL-Hold" in quiet_git["mirror"][0][1]  # a Git failure is never evidence of a deletion
+    assert any("FL-Hold" in key for key in _objects(s3))  # the S3 export was written
 
 
 def test_module_export_keeps_settings(s3, connect, monkeypatch):

@@ -22,8 +22,13 @@ Every export is a template schema v2 (``connect_template``): ``schema_version``,
 ``status`` and a decoded ``references`` block, plus the audit fields
 ``changed_by`` / ``source_event_time`` / ``source_event_id`` of the event that
 triggered it. S3 is the system of record and is written first; the Git push
-follows. ``bulk_exporter`` reuses this pipeline, so single and bulk exports
-produce identical documents.
+follows. The promotion pipeline promotes from Git, so a failed push must not
+be silent: with ``GIT_PUBLISH_REQUIRED`` (default) a configured publisher that
+fails raises ``GitPublishError`` after the S3 write, and Lambda's async
+retries and the DLQ take over. A Bitbucket CAPTCHA lockout is the exception -
+retries cannot clear it (they extend it) - and is only reported.
+``bulk_exporter`` reuses this pipeline, so single and bulk exports produce
+identical documents.
 
 Each save writes ``<stem>_<timestamp>.json``. After the write, OLDER versions
 of the same resource are moved to
@@ -35,9 +40,12 @@ touched, and archiving never fails an export.
 Environment variables (besides the handler's):
   ARCHIVE_ROOT                : archive key root (default ``archive``; the importer skips it)
   ARCHIVE_SUPERSEDED_EXPORTS  : ``true``/``false`` (default ``true``)
+  GIT_PUBLISH_REQUIRED        : ``true``/``false`` (default ``true``) - raise when a configured publisher fails
 
 Responsibilities:
   - export_resource          : the full pipeline for one resource
+  - GitPublishError          : a required Git publish failed after the S3 write
+  - _publish_failed          : True for a failed (not skipped) publisher result
   - _describe_resource_full  : Describe content + name + type info + status
   - _describe_bare_or_saved  : bare-ID Describe; ``$SAVED`` only when nothing was ever published
   - _status_of               : normalise Connect's Status to PUBLISHED | SAVED
@@ -110,8 +118,24 @@ _MAX_SUPERSEDED_PER_EXPORT = 100
 #: Audit fields copied from the triggering event into the S3 payload.
 _AUDIT_FIELDS = ("changed_by", "source_event_time", "source_event_id")
 
+#: Publisher failure that retries cannot fix (retrying extends the lockout); never raised.
+_UNRETRYABLE_GIT_ERRORS = ("bitbucket_account_locked",)
+
 #: Lazy S3 client singleton (cold-start cost paid only when an export happens).
 _S3_CLIENT: Optional[Any] = None
+
+
+class GitPublishError(Exception):
+    """A configured Git publisher failed after the S3 export was written (``GIT_PUBLISH_REQUIRED``).
+
+    ``result`` is the export result (the S3 object exists); ``failures`` is the
+    number of publishers that failed, for the ``GitPublishFailures`` metric.
+    """
+
+    def __init__(self, message: str, result: Dict[str, Any]) -> None:
+        super().__init__(message)
+        self.result = result
+        self.failures = int(result.get("git_publish_failures") or 0)
 
 
 def _parse_json_content(raw: Any) -> Any:
@@ -319,6 +343,11 @@ def _apply_substitutions(content: Any, resource_type: str, instance_id: str) -> 
     return substitute_all_arns(content, instance_id=instance_id, resource_type=resource_type)
 
 
+def _publish_failed(result: Optional[Dict[str, Any]]) -> bool:
+    """True when a publisher was configured and failed (a skip - disabled / not configured - is not a failure)."""
+    return bool(result) and not result.get("success") and not result.get("skipped")
+
+
 def _push_to_bitbucket_logged(
     resource_type: str, resource_name: str, payload: Dict[str, Any], instance_id: str, env_name: str
 ) -> Dict[str, Any]:
@@ -388,7 +417,9 @@ def export_resource(
     ``source_event_id`` of the triggering event (absent for bulk exports).
     Raises ``UnresolvedResourceError`` in strict mode - deliberately loud,
     since a template that silently references the source environment is
-    worse than no template.
+    worse than no template - and ``GitPublishError`` (after the S3 write and
+    after BOTH publishers ran) when ``GIT_PUBLISH_REQUIRED`` is on and a
+    configured publisher failed for a reason a retry can fix.
     """
     global _S3_CLIENT
     if connect_client is None:
@@ -460,7 +491,9 @@ def export_resource(
 
     git_result = _push_to_bitbucket_logged(resource_type, name, payload, instance_id, env_name)
     codecommit_result = _push_to_codecommit_logged(resource_type, name, payload, instance_id, env_name)
-    return {
+    publishers = (("bitbucket", git_result), ("codecommit", codecommit_result))
+    failed = {label: r for label, r in publishers if _publish_failed(r)}
+    result = {
         "success": True,
         "resource_type": resource_type,
         "resource_id": resource_id,
@@ -472,5 +505,14 @@ def export_resource(
         "superseded_archived": len(superseded["archived"]),
         "git": git_result,
         "codecommit": codecommit_result,
+        "git_publish_failures": len(failed),
         "payload": payload,
     }
+    blocking = sorted(label for label, r in failed.items() if r.get("error_type") not in _UNRETRYABLE_GIT_ERRORS)
+    if blocking and os.environ.get("GIT_PUBLISH_REQUIRED", "true").strip().lower() not in _FALSEY:
+        raise GitPublishError(
+            f"Git publish failed for {resource_type} {name!r} ({', '.join(blocking)}); "
+            f"the S3 export s3://{os.environ['S3_BUCKET']}/{key} was written",
+            result,
+        )
+    return result
