@@ -74,13 +74,12 @@ import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse, urlunparse
 
+from connect_template import FOLDERS, git_file_name
+
 logger = logging.getLogger(__name__)
 
-_FOLDERS = {
-    "contact_flow": "contact-flows",
-    "contact_flow_module": "contact-flow-modules",
-    "view": "views",
-}
+#: Resource type -> repository folder (the shared contract in ``connect_template``).
+_FOLDERS: Dict[str, str] = dict(FOLDERS)
 _MANIFEST_PATH = "manifest.json"
 _DEFAULT_REPO_DIRNAME = "connect-export-repo"
 _DEFAULT_AUTHOR = "Connect Flow Exporter <connect-flow-exporter@noreply.local>"
@@ -630,7 +629,7 @@ def push_to_bitbucket(
         folder = _FOLDERS.get(resource_type)
         if folder is None:
             raise ValueError(f"Unsupported resource_type for Git: {resource_type}")
-        path = f"{folder}/{(flow_name or 'unnamed').strip().replace('/', '-').replace(' ', '_')}.json"
+        path = f"{folder}/{git_file_name(flow_name)}"
         document = _extract_flow_content(resource_type, payload)
 
         def stage(repo: Any) -> List[str]:
@@ -700,8 +699,7 @@ def push_manifest_to_bitbucket(
         for item in exported_flows:
             rtype = item.get("resource_type", "contact_flow")
             entry = dict(item)
-            name = (item.get("resource_name") or "unnamed").strip().replace("/", "-").replace(" ", "_")
-            entry.setdefault("file", f"{_FOLDERS.get(rtype, rtype)}/{name}.json")
+            entry.setdefault("file", f"{_FOLDERS.get(rtype, rtype)}/{git_file_name(item.get('resource_name'))}")
             by_type.setdefault(rtype, []).append(entry)
 
         def stage(repo: Any) -> List[str]:
@@ -776,7 +774,7 @@ def delete_stale_from_bitbucket(
             return {"success": False, "skipped": True, "deleted": [], "reason": "push_disabled"}
         if not _auth_url():
             return {"success": False, "skipped": True, "deleted": [], "reason": "not_configured"}
-        kept_files = {f"{name.strip().replace('/', '-').replace(' ', '_')}.json" for name in kept_flow_names}
+        kept_files = {git_file_name(name) for name in kept_flow_names}
         removed: List[str] = []
 
         def stage(repo: Any) -> List[str]:

@@ -39,8 +39,6 @@ Responsibilities:
   - substitute_event_hook_references         : bare UUIDs under UpdateContactEventHooks
 """
 
-import base64
-import binascii
 import copy
 import json
 import logging
@@ -48,6 +46,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from connect_template import decode_key, encode_key, make_placeholder
 from resource_resolvers import UnresolvedResourceError
 from resource_types import ARN_REGISTRY
 
@@ -69,9 +68,6 @@ _PATTERN_PLACEHOLDERS = {
     "{instance_id}": r"(?:" + _UUID + r")",
 }
 
-#: Terraform / SSM-safe replacements for base64 characters.
-_B64_SAFE = (("=", "_eq_"), ("+", "_plus_"), ("/", "_slash_"))
-
 _FLOW_MODULE_ACTION = "InvokeFlowModule"
 _EVENT_HOOK_ACTION = "UpdateContactEventHooks"
 _VIEW_EVENT_HOOK_KEYS = frozenset({"DefaultAgentUI", "DisconnectAgentUI"})
@@ -86,27 +82,22 @@ _ALL_BARE_PASSES = frozenset({"modules", "hooks", "data_tables", "view_template"
 # Private helpers (12)
 # ==========================================================================
 def _encode(value: str) -> str:
-    """Base64-encode ``value`` using the Terraform/SSM-safe alphabet."""
-    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-    for raw, safe in _B64_SAFE:
-        encoded = encoded.replace(raw, safe)
-    return encoded
+    """Base64-encode ``value`` with the Terraform/SSM-safe alphabet (``connect_template.encode_key``).
+
+    The encoding is part of the exporter/importer/pipeline contract, so it is
+    defined once in ``connect_template``; this wrapper keeps the engine's names.
+    """
+    return encode_key(value)
 
 
 def _decode(encoded: str) -> Optional[str]:
-    """Inverse of :func:`_encode`; returns None on malformed input."""
-    text = encoded
-    for raw, safe in _B64_SAFE:
-        text = text.replace(safe, raw)
-    try:
-        return base64.b64decode(text.encode("ascii"), validate=True).decode("utf-8")
-    except (binascii.Error, ValueError, UnicodeDecodeError):
-        return None
+    """Inverse of :func:`_encode` (``connect_template.decode_key``); returns None on malformed input."""
+    return decode_key(encoded)
 
 
 def _make_placeholder(token: str, key: str) -> str:
-    """Build the ``${token_BASE64}`` placeholder for ``key``."""
-    return "${" + token + "_" + _encode(key) + "}"
+    """Build the ``${token_BASE64}`` placeholder for ``key`` (``connect_template.make_placeholder``)."""
+    return make_placeholder(token, key)
 
 
 def _build_pattern(token: str) -> "re.Pattern[str]":

@@ -55,6 +55,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from bitbucket_publisher import _DEFAULT_AUTHOR, _FALSEY, _FOLDERS, _MANIFEST_PATH, _extract_flow_content
+from connect_template import git_file_name
 
 logger = logging.getLogger(__name__)
 #: Retry jitter only (not security-sensitive). SystemRandom so no scanner has to be told that.
@@ -111,11 +112,6 @@ def _author() -> Tuple[str, str]:
     raw = os.environ.get("CODECOMMIT_GIT_AUTHOR") or os.environ.get("BITBUCKET_GIT_AUTHOR") or _DEFAULT_AUTHOR
     match = re.match(r"^\s*(.*?)\s*<([^>]+)>\s*$", raw)
     return (match.group(1) or "connect-flow-exporter", match.group(2)) if match else (raw.strip(), "noreply@localhost")
-
-
-def _file_name(name: Optional[str]) -> str:
-    """Repository file name for a resource: ``/`` -> ``-``, space -> ``_`` (as the Bitbucket publisher)."""
-    return f"{(name or 'unnamed').strip().replace('/', '-').replace(' ', '_')}.json"
 
 
 def _head(client: Any, repository: str, branch: str) -> Optional[str]:
@@ -218,7 +214,7 @@ def push_to_codecommit(
         folder = _FOLDERS.get(resource_type)
         if folder is None:
             raise ValueError(f"Unsupported resource_type for Git: {resource_type}")
-        path = f"{folder}/{_file_name(flow_name)}"
+        path = f"{folder}/{git_file_name(flow_name)}"
         document = _extract_flow_content(resource_type, payload)
         body = (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         message = f"export({resource_type}): {flow_name} [{env_name}/{instance_id}]"
@@ -251,7 +247,7 @@ def push_manifest_to_codecommit(
         for item in exported_flows:
             rtype = item.get("resource_type", "contact_flow")
             entry = dict(item)
-            entry.setdefault("file", f"{_FOLDERS.get(rtype, rtype)}/{_file_name(item.get('resource_name'))}")
+            entry.setdefault("file", f"{_FOLDERS.get(rtype, rtype)}/{git_file_name(item.get('resource_name'))}")
             by_type.setdefault(rtype, []).append(entry)
         name, email = _author()
         message = f"manifest: {len(exported_flows)} resource(s) [{env_name}/{instance_id}] {timestamp}"
@@ -334,7 +330,7 @@ def delete_stale_from_codecommit(
         if settings is None:
             return {"success": False, "skipped": True, "deleted": [], "reason": _skip_reason()}
         repository, branch = settings
-        kept_files = {_file_name(name) for name in kept_flow_names}
+        kept_files = {git_file_name(name) for name in kept_flow_names}
         removed: List[str] = []
         name, email = _author()
         message = f"mirror deletions({resource_type}) [{env_name}/{instance_id}] {timestamp}"

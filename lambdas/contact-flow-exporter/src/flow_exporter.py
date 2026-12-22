@@ -28,7 +28,6 @@ Responsibilities:
 import json
 import logging
 import os
-import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
@@ -47,16 +46,13 @@ from connect_api_client import (
     _describe_view_with_retry,
     _get_boto3_clients,
 )
+from connect_template import FOLDERS as _TEMPLATE_FOLDERS, s3_key_stem
 from retry_utils import retry_operation
 
 logger = logging.getLogger(__name__)
 
-FOLDERS: Dict[str, str] = {
-    "contact_flow": "contact-flows",
-    "contact_flow_module": "contact-flow-modules",
-    "view": "views",
-}
-_UNSAFE_KEY_CHARS = re.compile(r"[^A-Za-z0-9._\-]")
+#: Resource type -> S3 sub-folder (the shared contract in ``connect_template``).
+FOLDERS: Dict[str, str] = dict(_TEMPLATE_FOLDERS)
 _FALSEY = ("false", "0", "no", "off")
 _REDACTED_MARKER = "HIDDEN_DUE_TO_SECURITY_REASONS"
 
@@ -363,8 +359,8 @@ def export_resource(
 
     prefix = os.environ.get("S3_PREFIX", "connect-exports").strip("/")
     env_name = os.environ["INFRA_ENV"]
-    safe = _UNSAFE_KEY_CHARS.sub("_", name.strip().replace("/", "-").replace(" ", "_"))
-    key = "/".join(([prefix] if prefix else []) + [folder, env_name, instance_id, f"{safe}_{ts}.json"])
+    stem = s3_key_stem(name)
+    key = "/".join(([prefix] if prefix else []) + [folder, env_name, instance_id, f"{stem}_{ts}.json"])
     if _S3_CLIENT is None:
         _S3_CLIENT = boto3.client("s3", region_name=os.environ.get("AWS_REGION", "us-east-1"))
     # The export object is the system of record: retry transient S3 errors
