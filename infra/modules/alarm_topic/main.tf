@@ -21,7 +21,7 @@ data "aws_region" "current" {}
 # ---------------------------------------------------------------------------
 locals {
   partition  = data.aws_partition.current.partition
-  region     = data.aws_region.current.name
+  region     = data.aws_region.current.region
   create_key = var.kms_key_arn == null
   key_arn    = local.create_key ? aws_kms_key.alarms[0].arn : var.kms_key_arn
 
