@@ -373,7 +373,8 @@ def test_preflight_forced_dummies_and_disabled(aws, fake, core, monkeypatch):
     monkeypatch.setenv("PREFLIGHT", "false")
     calls = len(core["plan_documents"].calls)
     body = lambda_handler.handler({"flow_names": ["A"]})["body"]
-    assert body["preflight"] is None and body["imported"] == 1 and len(core["plan_documents"].calls) == calls
+    # The first run already imported A, so the second one finds identical content.
+    assert body["preflight"] is None and body["unchanged"] == 1 and len(core["plan_documents"].calls) == calls
 
 
 def test_preflight_error_changes_nothing_but_a_missing_planner_is_skipped(aws, fake, core):

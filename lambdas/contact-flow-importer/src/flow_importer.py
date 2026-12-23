@@ -129,7 +129,7 @@ def _set_clients(connect_client: Any, s3_client: Any, resolver: Any) -> None:
     """
     global _CONNECT_CLIENT, _S3_CLIENT, _RESOLVER
     _CONNECT_CLIENT, _S3_CLIENT, _RESOLVER = connect_client, s3_client, resolver
-    begin_run()
+    _reset_run()
 
 
 # ==========================================================================
@@ -141,10 +141,15 @@ _JOURNAL: List[Dict[str, Any]] = []
 _RUN: Dict[str, Any] = {"change_id": None, "journal": False, "created": set(), "journaled": set()}
 
 
-def begin_run(change_id: Optional[str] = None, journal: bool = False) -> None:
-    """Start an import run. ``journal=True`` records each overwrite so ``rollback_changes`` can undo it."""
+def _reset_run(change_id: Optional[str] = None, journal: bool = False) -> None:
+    """Clear the run state (journal, resources created) - shared by ``_set_clients`` and ``begin_run``."""
     _RUN.update({"change_id": change_id, "journal": bool(journal), "created": set(), "journaled": set()})
     _JOURNAL.clear()
+
+
+def begin_run(change_id: Optional[str] = None, journal: bool = False) -> None:
+    """Start an import run. ``journal=True`` records each overwrite so ``rollback_changes`` can undo it."""
+    _reset_run(change_id, journal)
 
 
 def journal_size() -> int:

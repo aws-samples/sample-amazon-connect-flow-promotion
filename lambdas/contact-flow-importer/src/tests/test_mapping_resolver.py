@@ -371,6 +371,11 @@ class FakeS3:
         self.archived.append(key)
         return f"archive/{status}/{key}"
 
+    def archive_imported(self, bucket: str, keys: List[str], archive_root: Optional[str] = None) -> Dict[str, int]:
+        for key in sorted(set(keys)):
+            self.archive_object(bucket, key, archive_root)
+        return {"archived": len(set(keys)), "superseded": 0, "kept": 0}
+
     def put_json(self, bucket: str, key: str, data: Any):
         self.written[key] = data
         return key
@@ -1464,6 +1469,7 @@ def test_one_failing_resource_does_not_stop_the_batch(connect, resolver, fake):
 
 
 def test_archive_after_import_only_archives_imported_keys(connect, resolver, fake, monkeypatch):
+    monkeypatch.setenv("ARCHIVE_AFTER_IMPORT", "true")  # the code default is false
     fake.add_flow("Bad", "CONTACT_FLOW")
     fake.fail_update_for.add("Bad")
     keys = _keys("Bad", "Good")
