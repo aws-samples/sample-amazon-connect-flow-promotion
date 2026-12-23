@@ -528,6 +528,8 @@ def _bulk_export_type(
         ],
         "exported_names": [r["resource_name"] for r in succeeded],
         "unpublished": [r["resource_name"] for r in succeeded if r.get("status") == STATUS_SAVED],
+        # A failed Git publish still wrote its S3 object (the system of record).
+        "s3_written": len(succeeded) + sum(1 for f in failed if f.get("s3_key")),
         "export_failures": sum(1 for f in failed if f.get("error_type") != "git_publish"),
         "git_publish_failures": sum(int(r.get("git_publish_failures") or 0) for r in results)
         + _git_failures(manifest)
@@ -663,8 +665,9 @@ def run_bulk_export(
     ``continuation`` is a payload validated by ``parse_continuation``. Each
     invocation processes at least one resource (or finishes one type), so a
     chain of continuations always moves forward. Returns the per-type
-    summaries under ``results`` plus ``incomplete``, ``pending_types`` and
-    the ``continuation`` outcome.
+    summaries under ``results`` plus ``incomplete``, ``pending_types``, the
+    ``continuation`` outcome and the run's totals of ``s3_written``,
+    ``export_failures`` and ``git_publish_failures`` (the handler's metrics).
     """
     types = list(resource_types or PROMOTABLE_TYPES)
     deadline = _Deadline(context)
@@ -717,6 +720,9 @@ def run_bulk_export(
         "continuation": sent,
         "exported": sum(s["exported"] for s in summaries),
         "failed": sum(s["failed"] for s in summaries),
+        "s3_written": sum(s["s3_written"] for s in summaries),
+        "export_failures": sum(s["export_failures"] for s in summaries),
+        "git_publish_failures": sum(s["git_publish_failures"] for s in summaries),
         "results": results,
     }
 
