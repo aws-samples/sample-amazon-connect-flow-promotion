@@ -281,7 +281,7 @@ def test_unpublished_templates_are_skipped_unless_allowed(aws, fake, core, monke
     assert "Draft" not in {f["Name"] for f in fake.flows.values()}
     monkeypatch.setenv("IMPORT_UNPUBLISHED", "true")
     response = lambda_handler.handler({"flow_names": ["Draft"]})
-    assert response["statusCode"] == 200 and _statuses(response["body"]) == {"Draft": "updated"}
+    assert response["statusCode"] == 200 and _statuses(response["body"]) == {"Draft": "created"}
 
 
 def test_request_cannot_switch_the_unpublished_guard_off(aws, fake, core):
@@ -419,7 +419,7 @@ def test_failed_api_import_rolls_back_and_rewrites_rows(aws, fake, core, sns, ca
     assert core["begin_run"].calls == [(("CHG7",), {"journal": True})]
     assert len(core["rollback_changes"].calls) == 1
     assert response["statusCode"] == 207 and body["rollback"] is True and body["rollback_results"] == restored
-    assert _statuses(body) == {"Existing": "rolled_back", "Bad": "failed", "New": "updated"}
+    assert _statuses(body) == {"Existing": "rolled_back", "Bad": "failed", "New": "created"}
     rows = {r["resource_name"]: r for r in body["results"]}
     assert rows["Existing"]["rolled_back_from"] == "updated"
     assert rows["New"]["note"] == "kept: created by this run; restored resources no longer reference it"

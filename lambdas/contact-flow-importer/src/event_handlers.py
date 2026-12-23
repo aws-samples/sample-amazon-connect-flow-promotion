@@ -626,6 +626,10 @@ def _process_key_in_pass(key: str, ctx: _PassContext) -> None:
         _record_key_failure(key, exc, ctx)
         return
     result.update({"key": key, "stub": (meta.stub or {}).get("status"), "attempts": meta.attempts})
+    if result.get("status") == "updated" and result.get("created_this_run"):
+        # Phase 1 created a stub and phase 2 filled it: the resource did not exist before this run,
+        # which is what the plan called "create" and what an operator needs to see.
+        result["status"] = "created"
     ctx.results.append(result)
     ctx.imported.add(key)
     ctx.deferred.pop(key, None)

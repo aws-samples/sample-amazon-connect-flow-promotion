@@ -1464,7 +1464,7 @@ def test_one_failing_resource_does_not_stop_the_batch(connect, resolver, fake):
     flow_importer._set_clients(connect, FakeS3(docs), resolver)
     body = event_handlers._run_key_passes("b", sorted(keys), "dev01", max_passes=2)
     statuses = {r["resource_name"]: r["status"] for r in body["results"]}
-    assert statuses == {"Bad": "failed", "Good": "updated"}  # Good's stub (pass 1) was overwritten
+    assert statuses == {"Bad": "failed", "Good": "created"}  # Good's stub (pass 1) was filled: new in this run
     assert "InvalidContactFlowException" in next(r["error"] for r in body["results"] if r["status"] == "failed")
 
 

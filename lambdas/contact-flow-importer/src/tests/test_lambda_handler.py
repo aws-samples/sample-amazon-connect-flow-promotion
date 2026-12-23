@@ -237,7 +237,7 @@ def test_api_import_named_flows_reports_missing(aws, fake):
     response = lambda_handler.handler({"source_env": "dev01", "flow_names": ["A", "Nope"], "change_id": "CHG0012345"})
     body = response["body"]
     assert response["statusCode"] == 207 and body["change_id"] == "CHG0012345"
-    assert {r["resource_name"]: r["status"] for r in body["results"]} == {"A": "updated", "Nope": "skipped"}
+    assert {r["resource_name"]: r["status"] for r in body["results"]} == {"A": "created", "Nope": "skipped"}
 
 
 def test_api_gateway_body_validation(aws, fake):
