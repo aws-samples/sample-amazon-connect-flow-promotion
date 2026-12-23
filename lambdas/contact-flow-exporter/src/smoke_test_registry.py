@@ -7,7 +7,7 @@ smoke_test_registry.py — Contact Flow Exporter
 Standalone smoke test: exercise every ``ARN_REGISTRY`` entry without AWS
 credentials. Run after editing ``resource_types.py``:
 
-    cd src && python smoke_test_registry.py
+    cd src && PYTHONPATH=../../shared python smoke_test_registry.py
 
 For each entry the example ARN is substituted with an in-memory resolver and
 the result is checked to (a) contain no trace of the raw ARN, (b) produce the

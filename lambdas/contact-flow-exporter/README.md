@@ -200,7 +200,7 @@ need a newer botocore than the Lambda runtime ships.
 ```bash
 pip install -r requirements-dev.txt
 python -m pytest -q                       # unit tests, no AWS access needed
-cd src && python smoke_test_registry.py   # every ARN_REGISTRY entry round-trips
+cd src && PYTHONPATH=../../shared python smoke_test_registry.py   # every ARN_REGISTRY entry round-trips
 ```
 
 Package with [`infra/scripts/package_lambdas.sh`](../../infra/scripts/package_lambdas.sh).
