@@ -1,9 +1,10 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 
-# Customer-managed key for the build logs, the CodeBuild project and the
-# artifact store/bucket. Created unless you bring your own (kms_key_arn) or
-# opt out (create_kms_key = false -> AWS-managed keys and SSE-S3).
+# Customer-managed key for the build logs, the CodeBuild project, the
+# artifact store/bucket and the promotions table. Created unless you bring
+# your own (kms_key_arn) or opt out (create_kms_key = false -> AWS-managed
+# keys and SSE-S3).
 locals {
   create_kms_key = var.kms_key_arn == null && var.create_kms_key
   use_kms        = var.kms_key_arn != null || var.create_kms_key
@@ -13,7 +14,7 @@ locals {
 resource "aws_kms_key" "pipeline" {
   count = local.create_kms_key ? 1 : 0
 
-  description             = "${var.name_prefix} promotion pipelines: build logs, CodeBuild and artifacts"
+  description             = "${var.name_prefix} promotion pipelines: build logs, CodeBuild, artifacts and promotions table"
   enable_key_rotation     = true
   deletion_window_in_days = var.kms_deletion_window_days
 
