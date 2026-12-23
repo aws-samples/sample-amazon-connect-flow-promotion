@@ -382,15 +382,20 @@ def _invocation_metrics(body: Any, error: Optional[BaseException], bulk: bool) -
       resource, manifest and deletion mirroring), CAPTCHA lockouts included;
     * ``BulkExportIncomplete`` - 1 when a bulk run ended before the end of its
       inventory and NO continuation was scheduled (disabled, invoke failed,
-      round limit, or the run raised). A run that handed over to its
-      continuation is normal on large instances and counts 0, so the alarm
-      only fires when the rest of the inventory will not be exported.
+      round limit, or the run raised), and when a ``bulk_export`` request was
+      rejected (a reconciliation schedule without a usable instance would
+      otherwise fail every day with nothing but a 400 in the logs). A run
+      that handed over to its continuation is normal on large instances and
+      counts 0, so the alarm only fires when the inventory will not be
+      fully exported.
     """
     metrics = dict.fromkeys(_METRIC_NAMES, 0)
     if isinstance(error, GitPublishError):
         metrics.update(ResourcesExported=1, GitPublishFailures=_count(error.failures))
     elif error is not None:
         metrics["BulkExportIncomplete" if bulk else "ExportFailures"] = 1
+    elif bulk and not (isinstance(body, dict) and body.get("bulk")):
+        metrics["BulkExportIncomplete"] = 1  # a bulk request that never ran
     elif isinstance(body, dict) and body.get("bulk"):
         continuation = body.get("continuation") if isinstance(body.get("continuation"), dict) else {}
         metrics.update(

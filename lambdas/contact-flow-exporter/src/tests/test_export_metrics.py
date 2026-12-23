@@ -127,8 +127,21 @@ def test_git_failures_that_do_not_raise_are_still_counted(s3, connect, capsys, m
 def test_rejected_and_skipped_invocations_emit_zeros(s3, connect, capsys):
     assert lambda_handler.handler({"source": "aws.s3"})["statusCode"] == 400
     assert _metrics(capsys) == _expected()
-    assert lambda_handler.handler({"action": "bulk_export", "resource_types": ["queue"]})["statusCode"] == 400
+    assert lambda_handler.handler({"action": "delete_everything"})["statusCode"] == 400
     assert _metrics(capsys) == _expected()
+
+
+@pytest.mark.parametrize(
+    "request_fields",
+    [{}, {"resource_types": ["queue"]}],
+    ids=["no-instance-configured", "invalid-types"],
+)
+def test_rejected_bulk_export_request_is_counted_as_incomplete(connect, capsys, request_fields):
+    """A reconciliation schedule that can never run must alarm, not just log a 400 every day."""
+    connect(flows={})
+    resp = lambda_handler.handler(dict({"action": "bulk_export"}, **request_fields))
+    assert resp["statusCode"] == 400
+    assert _metrics(capsys) == _expected(BulkExportIncomplete=1)
 
 
 # --------------------------------------------------------------- bulk export
