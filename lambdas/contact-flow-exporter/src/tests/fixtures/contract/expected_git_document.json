@@ -1,0 +1,347 @@
+{
+  "schema_version": 2,
+  "resource_name": "Main IVR",
+  "resource_type": "contact_flow",
+  "type": "CONTACT_FLOW",
+  "status": "PUBLISHED",
+  "description": "Main inbound IVR: greeting, customer lookup, authentication, hours check and queue routing",
+  "references": {
+    "${contact_flow_QWZ0ZXIgSG91cnM_eq_}": {
+      "type": "contact_flow",
+      "name": "After Hours"
+    },
+    "${contact_flow_module_QXV0aGVudGljYXRlIENhbGxlcg_eq__eq_}": {
+      "type": "contact_flow_module",
+      "name": "Authenticate Caller"
+    },
+    "${hours_of_operation_QnVzaW5lc3MgSG91cnM_eq_}": {
+      "type": "hours_of_operation",
+      "name": "Business Hours"
+    },
+    "${lambda_ZGV2MDEtY3VzdG9tZXItbG9va3Vw}": {
+      "type": "lambda",
+      "name": "dev01-customer-lookup"
+    },
+    "${prompt_V2VsY29tZSBNZXNzYWdl}": {
+      "type": "prompt",
+      "name": "Welcome Message"
+    },
+    "${queue_U2FsZXM_eq_}": {
+      "type": "queue",
+      "name": "Sales"
+    },
+    "${view_Q3VzdG9tZXIgRGV0YWlscw_eq__eq_}": {
+      "type": "view",
+      "name": "Customer Details"
+    }
+  },
+  "content": {
+    "Version": "2019-10-30",
+    "StartAction": "set-logging",
+    "Metadata": {
+      "entryPointPosition": {
+        "x": 40,
+        "y": 40
+      },
+      "ActionMetadata": {
+        "set-logging": {
+          "position": {
+            "x": 160,
+            "y": 40
+          }
+        },
+        "play-welcome": {
+          "position": {
+            "x": 400,
+            "y": 40
+          },
+          "parameters": {
+            "PromptId": {
+              "displayName": "Welcome Message"
+            }
+          },
+          "promptName": "Welcome Message"
+        },
+        "customer-lookup": {
+          "position": {
+            "x": 640,
+            "y": 40
+          },
+          "parameters": {
+            "LambdaFunctionARN": {
+              "displayName": "dev01-customer-lookup"
+            }
+          },
+          "dynamicMetadata": {}
+        },
+        "authenticate": {
+          "position": {
+            "x": 880,
+            "y": 40
+          },
+          "parameters": {
+            "FlowModuleId": {
+              "id": "${contact_flow_module_QXV0aGVudGljYXRlIENhbGxlcg_eq__eq_}",
+              "displayName": "Authenticate Caller"
+            }
+          },
+          "contactFlowModuleName": "Authenticate Caller"
+        },
+        "check-hours": {
+          "position": {
+            "x": 1120,
+            "y": 40
+          },
+          "Hours": {
+            "id": "${hours_of_operation_QnVzaW5lc3MgSG91cnM_eq_}",
+            "text": "Business Hours"
+          }
+        },
+        "set-queue": {
+          "position": {
+            "x": 1360,
+            "y": 40
+          },
+          "parameters": {
+            "QueueId": {
+              "displayName": "Sales"
+            }
+          },
+          "queue": {
+            "id": "${queue_U2FsZXM_eq_}",
+            "text": "Sales"
+          }
+        },
+        "show-details": {
+          "position": {
+            "x": 1600,
+            "y": 40
+          },
+          "parameters": {
+            "ViewResource": {
+              "Id": {
+                "displayName": "Customer Details"
+              }
+            }
+          },
+          "viewName": "Customer Details"
+        },
+        "to-queue": {
+          "position": {
+            "x": 1840,
+            "y": 40
+          }
+        },
+        "after-hours": {
+          "position": {
+            "x": 1360,
+            "y": 280
+          },
+          "ContactFlow": {
+            "id": "${contact_flow_QWZ0ZXIgSG91cnM_eq_}",
+            "text": "After Hours"
+          }
+        },
+        "disconnect": {
+          "position": {
+            "x": 2080,
+            "y": 280
+          }
+        }
+      },
+      "Annotations": [],
+      "name": "Main IVR",
+      "description": "Main inbound IVR: greeting, customer lookup, authentication, hours check and queue routing",
+      "type": "contactFlow",
+      "status": "PUBLISHED",
+      "hash": {}
+    },
+    "Actions": [
+      {
+        "Identifier": "set-logging",
+        "Type": "UpdateFlowLoggingBehavior",
+        "Parameters": {
+          "FlowLoggingBehavior": "Enabled"
+        },
+        "Transitions": {
+          "NextAction": "play-welcome"
+        }
+      },
+      {
+        "Identifier": "play-welcome",
+        "Type": "MessageParticipant",
+        "Parameters": {
+          "PromptId": "${prompt_V2VsY29tZSBNZXNzYWdl}"
+        },
+        "Transitions": {
+          "NextAction": "customer-lookup",
+          "Errors": [
+            {
+              "NextAction": "customer-lookup",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "customer-lookup",
+        "Type": "InvokeLambdaFunction",
+        "Parameters": {
+          "LambdaFunctionARN": "${lambda_ZGV2MDEtY3VzdG9tZXItbG9va3Vw}",
+          "InvocationTimeLimitSeconds": "3",
+          "ResponseValidation": {
+            "ResponseType": "STRING_MAP"
+          }
+        },
+        "Transitions": {
+          "NextAction": "authenticate",
+          "Errors": [
+            {
+              "NextAction": "authenticate",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "authenticate",
+        "Type": "InvokeFlowModule",
+        "Parameters": {
+          "FlowModuleId": "${contact_flow_module_QXV0aGVudGljYXRlIENhbGxlcg_eq__eq_}"
+        },
+        "Transitions": {
+          "NextAction": "check-hours",
+          "Errors": [
+            {
+              "NextAction": "disconnect",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "check-hours",
+        "Type": "CheckHoursOfOperation",
+        "Parameters": {
+          "HoursOfOperationId": "${hours_of_operation_QnVzaW5lc3MgSG91cnM_eq_}"
+        },
+        "Transitions": {
+          "NextAction": "after-hours",
+          "Conditions": [
+            {
+              "NextAction": "set-queue",
+              "Condition": {
+                "Operator": "Equals",
+                "Operands": [
+                  "True"
+                ]
+              }
+            },
+            {
+              "NextAction": "after-hours",
+              "Condition": {
+                "Operator": "Equals",
+                "Operands": [
+                  "False"
+                ]
+              }
+            }
+          ],
+          "Errors": [
+            {
+              "NextAction": "after-hours",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "set-queue",
+        "Type": "UpdateContactTargetQueue",
+        "Parameters": {
+          "QueueId": "${queue_U2FsZXM_eq_}"
+        },
+        "Transitions": {
+          "NextAction": "show-details",
+          "Errors": [
+            {
+              "NextAction": "disconnect",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "show-details",
+        "Type": "ShowView",
+        "Parameters": {
+          "ViewResource": {
+            "Id": "${view_Q3VzdG9tZXIgRGV0YWlscw_eq__eq_}:$LATEST"
+          },
+          "InvocationTimeLimitSeconds": "300",
+          "ViewData": {
+            "Heading": "Confirm your details",
+            "CustomerName": "$.External.customerName"
+          }
+        },
+        "Transitions": {
+          "NextAction": "to-queue",
+          "Errors": [
+            {
+              "NextAction": "to-queue",
+              "ErrorType": "NoMatchingCondition"
+            },
+            {
+              "NextAction": "to-queue",
+              "ErrorType": "TimeLimitExceeded"
+            },
+            {
+              "NextAction": "to-queue",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "to-queue",
+        "Type": "TransferContactToQueue",
+        "Parameters": {},
+        "Transitions": {
+          "NextAction": "disconnect",
+          "Errors": [
+            {
+              "NextAction": "disconnect",
+              "ErrorType": "QueueAtCapacity"
+            },
+            {
+              "NextAction": "disconnect",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "after-hours",
+        "Type": "TransferToFlow",
+        "Parameters": {
+          "ContactFlowId": "${contact_flow_QWZ0ZXIgSG91cnM_eq_}"
+        },
+        "Transitions": {
+          "NextAction": "disconnect",
+          "Errors": [
+            {
+              "NextAction": "disconnect",
+              "ErrorType": "NoMatchingError"
+            }
+          ]
+        }
+      },
+      {
+        "Identifier": "disconnect",
+        "Type": "DisconnectParticipant",
+        "Parameters": {},
+        "Transitions": {}
+      }
+    ]
+  }
+}
