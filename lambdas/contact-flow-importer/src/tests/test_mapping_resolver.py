@@ -1539,7 +1539,10 @@ def test_dynamodb_round_trip(connect, monkeypatch):
         )
         r = MappingResolver(connect, target_env="test01", account_id=ACCT)
         assert r.write_flow_mapping("src-id", _arn("contact-flow", "f1"))
-        assert MappingResolver(connect, target_env="test01", account_id=ACCT).get_override("contact_flow", "src-id")
+        fresh = MappingResolver(connect, target_env="test01", account_id=ACCT)
+        # Machine-written records live in their own namespace, never among operators' overrides.
+        assert fresh.get_override("contact_flow_id", "src-id") == _arn("contact-flow", "f1")
+        assert fresh.get_override("contact_flow", "src-id") is None
 
 
 def test_s3_store_round_trip_and_unknown_tokens_ignored(connect, monkeypatch, caplog):
