@@ -94,6 +94,11 @@ variable "archive_root" {
   description = "Importer ARCHIVE_ROOT (processed objects are moved under this prefix). Must equal the source stack's archive_root."
   type        = string
   default     = "archive"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$", var.archive_root))
+    error_message = "archive_root must be a key prefix without leading or trailing '/' (letters, digits, '.', '_', '-', '/')."
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -166,6 +171,12 @@ variable "connect_data_table_name" {
   default     = ""
 }
 
+variable "mapping_table_name" {
+  description = "DynamoDB mapping table name (mapping_storage = dynamodb). Null = '<name_prefix>-<target_env>-flow-mappings'. Set '<name_prefix>-flow-mappings' to keep a table created before the name included target_env."
+  type        = string
+  default     = null
+}
+
 variable "deletion_protection" {
   description = "Deletion protection on stateful resources (DynamoDB mapping table)."
   type        = bool
@@ -173,7 +184,7 @@ variable "deletion_protection" {
 }
 
 variable "kms_key_arn" {
-  description = "Optional customer-managed KMS key for logs, SNS, SQS and DynamoDB. Null = AWS-managed keys."
+  description = "Optional customer-managed KMS key for logs, SNS, SQS, DynamoDB and the alarm topic. Null = AWS-managed keys, plus a stack-created key for the alarm topic. When set, its key policy must let cloudwatch.amazonaws.com use kms:Decrypt and kms:GenerateDataKey* or alarm notifications are dropped."
   type        = string
   default     = null
 }
@@ -286,9 +297,66 @@ variable "import_max_flows" {
 }
 
 variable "archive_after_import" {
-  description = "Importer ARCHIVE_AFTER_IMPORT."
+  description = "Importer ARCHIVE_AFTER_IMPORT: move each imported object (and every older version of it) under archive_root. Null = true only with create_import_bucket, because the importer archives only in a bucket this stack owns; a shared source bucket is read-only. true also grants the importer delete on the export prefix and write on archive_root."
+  type        = bool
+  default     = null
+}
+
+variable "rollback_on_failure" {
+  description = "Importer ROLLBACK_ON_FAILURE: default for API imports (the pipeline) when the request does not say; a failed run restores every resource it changed. Batch and S3-triggered imports never roll back."
   type        = bool
   default     = true
+}
+
+variable "preflight" {
+  description = "Importer PREFLIGHT: before an API import changes anything, plan the whole set and fail it, unchanged, when a reference cannot be resolved."
+  type        = bool
+  default     = true
+}
+
+variable "create_version_before_update" {
+  description = "Importer CREATE_VERSION_BEFORE_UPDATE: publish a version of an existing flow, module or view before overwriting it (best effort). true grants the Connect Create*Version actions."
+  type        = bool
+  default     = true
+}
+
+variable "release_alias_name" {
+  description = "Importer RELEASE_ALIAS_NAME: after an import without failures, point this alias of every imported flow and module at a new version. Empty = off. Set grants the Connect version and alias actions."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.release_alias_name == "" || (length(var.release_alias_name) <= 100 && can(regex("^([0-9A-Za-z][_-]?)+$", var.release_alias_name)))
+    error_message = "release_alias_name must be empty or up to 100 letters and digits, each optionally followed by one '_' or '-' (Connect's alias name pattern, without '$')."
+  }
+}
+
+variable "import_unpublished" {
+  description = "Importer IMPORT_UNPUBLISHED: also import templates whose source status is SAVED (never published). Environment-only on purpose: anyone who may invoke the importer cannot switch it on per request."
+  type        = bool
+  default     = false
+}
+
+variable "allowed_override_accounts" {
+  description = "Importer ALLOWED_OVERRIDE_ACCOUNTS: accounts, besides this one, that override mappings may point at. Overrides naming any other account are ignored."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for a in var.allowed_override_accounts : can(regex("^[0-9]{12}$", a))])
+    error_message = "allowed_override_accounts must be 12-digit account IDs."
+  }
+}
+
+variable "metrics_namespace" {
+  description = "CloudWatch namespace of the importer's EMF metrics (METRICS_NAMESPACE) and of the metric alarms."
+  type        = string
+  default     = "ConnectFlowPromotion"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._/#:-]{1,255}$", var.metrics_namespace)) && !startswith(var.metrics_namespace, "AWS/")
+    error_message = "metrics_namespace must be 1-255 characters of letters, digits and . _ / # : - and must not start with 'AWS/'."
+  }
 }
 
 variable "force_import_with_dummies" {
@@ -333,6 +401,12 @@ variable "notification_emails" {
   default     = []
 }
 
+variable "import_notification_topic_name" {
+  description = "Import notification topic name. Null = '<name_prefix>-<target_env>-import-notifications'. Set '<name_prefix>-import-notifications' to keep a topic created before the name included target_env."
+  type        = string
+  default     = null
+}
+
 # ---------------------------------------------------------------------------
 # Pipeline-promotion model: this account owns its import bucket
 # ---------------------------------------------------------------------------
@@ -360,6 +434,17 @@ variable "noncurrent_version_expiration_days" {
   default     = 30
 }
 
+variable "plan_retention_days" {
+  description = "Days before plan deliveries (the pipeline's Plan stage writes them under plans/ in the import bucket) expire."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.plan_retention_days >= 1 && floor(var.plan_retention_days) == var.plan_retention_days
+    error_message = "plan_retention_days must be a whole number of days, at least 1."
+  }
+}
+
 variable "force_destroy_buckets" {
   description = "Allow 'terraform destroy' to delete a non-empty import bucket (test accounts only)."
   type        = bool
@@ -367,12 +452,54 @@ variable "force_destroy_buckets" {
 }
 
 variable "pipeline_account_ids" {
-  description = "Accounts whose promotion pipeline may deliver templates here. Creates the '<name_prefix>-<target_env>-promotion' role (write to the import bucket + invoke the importer, nothing else), assumable only by roles named '<name_prefix>-<target_env>-promote-*' in these accounts. Empty = no role."
+  description = "Accounts whose promotion pipeline may deliver templates here. Creates the '<name_prefix>-<target_env>-promotion' role (write to the import bucket + invoke the importer, nothing else), assumable only by the role pipeline_role_name in these accounts. Empty = no role. Needs enable_s3_import_trigger = false and import_schedule_expression = null: imports then come only through the pipeline and its approval."
   type        = list(string)
   default     = []
 
   validation {
     condition     = alltrue([for a in var.pipeline_account_ids : can(regex("^[0-9]{12}$", a))])
     error_message = "pipeline_account_ids must be 12-digit account IDs."
+  }
+}
+
+variable "pipeline_role_name" {
+  description = "Name of the pipeline's CodeBuild role the promotion role trusts (exact ARN match in each pipeline account). Null = '<name_prefix>-<target_env>-promote-codebuild', the name the pipeline stack gives it."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.pipeline_role_name == null || can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", coalesce(var.pipeline_role_name, "-")))
+    error_message = "pipeline_role_name must be an IAM role name (1-64 characters of letters, digits and +=,.@_-)."
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Alarms
+# ---------------------------------------------------------------------------
+variable "enable_alarms" {
+  description = "Create CloudWatch alarms for the importer: Lambda errors, DLQ messages and the EMF metrics ResourcesFailed, ResourcesRolledBack and LeftoverStubs."
+  type        = bool
+  default     = true
+}
+
+variable "alarm_topic_arn" {
+  description = "Existing SNS topic the alarms notify (it must allow cloudwatch.amazonaws.com to publish). Null = create '<name_prefix>-<target_env>-alarms'."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.alarm_topic_arn == null || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", coalesce(var.alarm_topic_arn, "-")))
+    error_message = "alarm_topic_arn must be an SNS topic ARN."
+  }
+}
+
+variable "alarm_emails" {
+  description = "Email addresses subscribed to the created alarm topic (each must confirm the subscription). Not allowed with alarm_topic_arn."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for e in var.alarm_emails : can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", e))])
+    error_message = "alarm_emails must be email addresses."
   }
 }

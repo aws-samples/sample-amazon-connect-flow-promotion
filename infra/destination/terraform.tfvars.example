@@ -41,6 +41,33 @@ enable_s3_import_trigger = false
 
 # notification_emails = ["team-dl@example.com"]
 
+# Importer behaviour (defaults shown):
+# archive_after_import         = null    # null = archive only in this stack's own import bucket
+# rollback_on_failure          = true    # API imports (the pipeline) restore what they changed on failure
+# preflight                    = true    # API imports change nothing if a reference cannot be resolved
+# create_version_before_update = true    # snapshot each flow/module/view version before overwriting it
+# release_alias_name           = ""      # e.g. "live": alias moved to the new version after a clean import
+# import_unpublished           = false   # true also imports templates never published in the source
+# allowed_override_accounts    = []      # accounts (besides this one) override ARNs may point at
+
+# Two destination stacks in one account? Names include target_env. To keep a
+# topic / table created before that, set the old names:
+# import_notification_topic_name = "connect-flows-import-notifications"
+# mapping_table_name             = "connect-flows-flow-mappings"
+
+# Alarms (importer errors, DLQ messages, ResourcesFailed, ResourcesRolledBack,
+# LeftoverStubs) go to '<prefix>-<target_env>-alarms', encrypted with
+# kms_key_arn or a key this stack creates:
+# enable_alarms   = true
+# alarm_emails    = ["team-dl@example.com"]
+# alarm_topic_arn = "arn:aws:sns:<region>:<account>:<existing topic>"   # instead of the created topic
+
+# --- Pipeline-promotion model ----------------------------------------------
+# create_import_bucket = true
+# pipeline_account_ids = ["<pipeline account id>"]   # needs no S3 trigger and no import schedule
+# pipeline_role_name   = null   # default '<name_prefix>-<target_env>-promote-codebuild' (exact ARN trusted)
+# plan_retention_days  = 7      # plan deliveries under plans/ expire after this
+
 # Landing-zone specifics:
 # permissions_boundary_arn = "arn:aws:iam::<account>:policy/<boundary>"
 # vpc_subnet_ids           = ["subnet-..."]

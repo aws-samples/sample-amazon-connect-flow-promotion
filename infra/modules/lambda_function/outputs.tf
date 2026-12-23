@@ -30,3 +30,12 @@ output "dlq_arn" {
   description = "Dead-letter queue ARN."
   value       = aws_sqs_queue.dlq.arn
 }
+
+output "alarm_names" {
+  description = "Names of the alarms created for this function (empty when alarm_actions is empty)."
+  value = concat(
+    aws_cloudwatch_metric_alarm.errors[*].alarm_name,
+    aws_cloudwatch_metric_alarm.dlq[*].alarm_name,
+    [for a in aws_cloudwatch_metric_alarm.metric : a.alarm_name],
+  )
+}

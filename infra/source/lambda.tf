@@ -24,6 +24,11 @@ locals {
       MODULE_BULK_EXPORT_TRIGGER_NAME = var.bulk_trigger_names.module
       VIEW_BULK_EXPORT_TRIGGER_NAME   = var.bulk_trigger_names.view
       BITBUCKET_PUSH_ENABLED          = tostring(var.bitbucket.enabled)
+      ARCHIVE_ROOT                    = var.archive_root
+      ARCHIVE_SUPERSEDED_EXPORTS      = tostring(var.archive_superseded_exports)
+      GIT_PUBLISH_REQUIRED            = tostring(var.git_publish_required)
+      BULK_EXPORT_CONTINUATION        = tostring(var.bulk_export_continuation)
+      METRICS_NAMESPACE               = var.metrics_namespace
     },
     var.bitbucket.enabled ? {
       BITBUCKET_BASE_URL         = var.bitbucket.base_url
@@ -42,12 +47,15 @@ locals {
   )
 
   exporter_env = { for k, v in local.exporter_env_all : k => v if v != "" }
+
+  # EventBridge rules whose undeliverable events may land in the exporter's DLQ.
+  exporter_dlq_event_sources = concat(aws_cloudwatch_event_rule.connect_changes[*].arn, aws_cloudwatch_event_rule.reconcile[*].arn)
 }
 
 module "exporter" {
   source = "../modules/lambda_function"
 
-  function_name         = "${var.name_prefix}-${var.source_env}-flow-exporter"
+  function_name         = local.exporter_function_name
   description           = "Exports Connect flows/modules/views of the ${var.source_env} instance to S3 (and Git) as portable templates."
   account_id            = local.account_id
   handler               = "lambda_handler.handler"
@@ -59,7 +67,11 @@ module "exporter" {
   reserved_concurrency  = var.exporter_reserved_concurrency
   environment           = local.exporter_env
   policy_json           = data.aws_iam_policy_document.exporter.json
-  dlq_event_source_arns = var.enable_export_event_rule ? [aws_cloudwatch_event_rule.connect_changes[0].arn] : []
+  dlq_event_source_arns = local.exporter_dlq_event_sources
+
+  alarm_actions     = local.alarm_actions
+  metric_alarms     = ["ExportFailures", "GitPublishFailures", "BulkExportIncomplete"]
+  metrics_namespace = var.metrics_namespace
 
   permissions_boundary_arn = var.permissions_boundary_arn
   kms_key_arn              = var.kms_key_arn

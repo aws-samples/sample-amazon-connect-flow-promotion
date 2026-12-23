@@ -226,3 +226,68 @@ resource "aws_lambda_function_event_invoke_config" "this" {
   maximum_retry_attempts       = var.async_retry_attempts
   maximum_event_age_in_seconds = 3600
 }
+
+# ---------------------------------------------------------------------------
+# Alarms (alarm_actions non-empty). Each one fires on the first 5-minute
+# period with anything above 0 and treats missing data as OK: an idle
+# function publishes no data points, and that is not a failure.
+# ---------------------------------------------------------------------------
+locals {
+  alarms_enabled = length(var.alarm_actions) > 0
+}
+
+resource "aws_cloudwatch_metric_alarm" "errors" {
+  count = local.alarms_enabled ? 1 : 0
+
+  alarm_name          = "${var.function_name}-errors"
+  alarm_description   = "${var.function_name} failed an invocation (unhandled error or timeout). Async events are retried, then dead-lettered."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.this.function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  tags                = var.tags
+}
+
+# A message here is an event that was never processed; it stays for 14 days
+# (message_retention_seconds) and must be replayed or discarded by hand.
+resource "aws_cloudwatch_metric_alarm" "dlq" {
+  count = local.alarms_enabled ? 1 : 0
+
+  alarm_name          = "${var.function_name}-dlq-messages"
+  alarm_description   = "Events for ${var.function_name} reached its dead-letter queue ${aws_sqs_queue.dlq.name}; replay or discard them."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = aws_sqs_queue.dlq.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  tags                = var.tags
+}
+
+resource "aws_cloudwatch_metric_alarm" "metric" {
+  for_each = local.alarms_enabled ? toset(var.metric_alarms) : toset([])
+
+  alarm_name          = "${var.function_name}-${each.value}"
+  alarm_description   = "${var.function_name} reported ${each.value} > 0 (EMF metric in ${var.metrics_namespace})."
+  namespace           = var.metrics_namespace
+  metric_name         = each.value
+  dimensions          = { Function = aws_lambda_function.this.function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  tags                = var.tags
+}
