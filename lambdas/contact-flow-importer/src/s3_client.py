@@ -30,6 +30,7 @@ Responsibilities:
   - get_flow                 : read and parse one export document
   - list_flows               : newest export key per resource under a prefix
   - find_latest_flow_export  : newest export key for one resource name
+  - newer_version            : a later save of the same resource, if any
   - archive_imported         : move imported keys and every OLDER version of them
   - archive_object           : move one object under the archive root
   - put_json                 : write a diagnostic JSON document
@@ -282,6 +283,37 @@ class S3Client:
             return None
         logger.info("Latest export for %s: %s", flow_name, best[1])
         return best[1]
+
+    def newer_version(self, bucket: str, key: str) -> Optional[str]:
+        """Return the newest save of ``key``'s resource that is newer than ``key``, or None.
+
+        S3 event notifications are not ordered: the event of an older save
+        can arrive after a newer one was imported, and importing it would
+        roll the target back. Only keys starting with ``key``'s own stem are
+        listed (one short listing per event); the exporter always writes the
+        same stem for the same resource.
+        """
+        folder, _, stem = self._split_export_key(key)
+        wanted = name_match_key(stem)
+        own: Optional[Rank] = None
+        newest: Optional[Tuple[Rank, str]] = None
+        for obj in self._scan(bucket, f"{folder}/{stem}" if folder else stem):
+            candidate_key = obj["Key"]
+            candidate_folder, _, candidate_stem = self._split_export_key(candidate_key)
+            if candidate_folder != folder or not self._is_export_key(candidate_key):
+                continue
+            if name_match_key(candidate_stem) != wanted:
+                continue
+            rank = self._rank(candidate_key, obj)
+            if candidate_key == key:
+                own = rank
+            elif newest is None or (rank, candidate_key) > newest:
+                newest = (rank, candidate_key)
+        if newest is None:
+            return None
+        if own is None:
+            own = (self._split_export_key(key)[1] or "", _EPOCH)
+        return newest[1] if newest[0] > own else None
 
     def archive_imported(self, bucket: str, keys: List[str], archive_root: Optional[str] = None) -> Dict[str, int]:
         """Archive imported ``keys`` and every OLDER version of the same resources.

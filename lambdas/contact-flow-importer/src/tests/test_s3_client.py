@@ -202,6 +202,15 @@ def test_archive_imported_lists_each_folder_once(s3):
     assert len(calls) == 1 and calls[0]["Prefix"] == f"{FOLDER}/"
 
 
+def test_newer_version_finds_a_later_save_of_the_same_resource(s3):
+    _put(s3, f"{FOLDER}/A_20261029T090000Z.json")
+    _put(s3, f"{FOLDER}/A_20261029T100000Z.json")
+    _put(s3, f"{FOLDER}/AB_20261029T110000Z.json")
+    client = S3Client(client=s3)
+    assert client.newer_version(BUCKET, f"{FOLDER}/A_20261029T090000Z.json") == f"{FOLDER}/A_20261029T100000Z.json"
+    assert client.newer_version(BUCKET, f"{FOLDER}/A_20261029T100000Z.json") is None
+
+
 def test_archive_object_moves_and_is_idempotent_for_archived_keys(s3):
     _put(s3, f"{FOLDER}/A_20261029T090000Z.json")
     client = S3Client(client=s3)

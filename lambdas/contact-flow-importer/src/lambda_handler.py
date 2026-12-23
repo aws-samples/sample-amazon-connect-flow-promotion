@@ -10,10 +10,11 @@ trigger routing. All real work is delegated.
 Trigger sources:
   - S3 ObjectCreated                (``Records[0].s3``)            -> import that object
   - EventBridge schedule            (``action == "batch_import"``) -> import all under a prefix
-  - API Gateway / manual invocation (``flow_names`` or fallback)   -> import named resources
+  - API Gateway / manual invocation (``flow_names`` / ``keys``)    -> plan or import named resources
 
 Delegates to:
-  - event_handlers   : _handle_s3_event / _handle_batch_import / _handle_api_import (multi-pass)
+  - event_handlers   : _handle_s3_event / _handle_batch_import / _handle_api_import
+                       (validation, plan, preflight, multi-pass, rollback, release, archive, metrics)
   - flow_importer    : two-phase stub + upsert import (globals wired by _initialize_clients)
   - mapping_resolver : placeholder resolution (MappingResolver + six mixins)
   - connect_client   : ConnectClient (retrying, type-scoped lookups)
@@ -24,7 +25,9 @@ Environment variables:
   TARGET_INSTANCE_ID (required)    target Connect instance
   TARGET_ENV (required)            target environment name
   SOURCE_ENV                       source environment name (default dev01)
-  S3_BUCKET                        export bucket (required for batch/API imports; no default)
+  S3_BUCKET                        export bucket (required for batch/API imports; no default). A request
+                                   ``bucket`` must equal it; S3 events for other buckets are ignored when set
+  PLAN_PREFIX                      prefix of plan deliveries, readable by requests (default plans)
   LIST_MAX_OBJECTS                 objects one S3 listing may scan (default 100000)
   MAPPING_STORAGE                  connect_data_table (default) | parameter_store | dynamodb | s3
   CONNECT_DATA_TABLE_NAME          mapping Data Table (MAPPING_STORAGE=connect_data_table)
@@ -33,6 +36,13 @@ Environment variables:
   MAPPING_S3_KEY                   S3 store key (default connect-flow-promotion/flow-mappings/{TARGET_ENV}.json)
   ARCHIVE_AFTER_IMPORT             move imported S3 objects and their older versions (default false)
   ARCHIVE_ROOT                     archive prefix (default archive)
+  IMPORT_UNPUBLISHED               import templates whose source status is SAVED (default false)
+  PREFLIGHT                        plan API imports before writing anything (default true)
+  ROLLBACK_ON_FAILURE              default of the request's rollback_on_failure (default true)
+  CREATE_VERSION_BEFORE_UPDATE     version a resource before overwriting it (default true)
+  RELEASE_ALIAS_NAME               alias moved to new versions after a successful apply (empty = off)
+  ALLOWED_OVERRIDE_ACCOUNTS        extra accounts mapping overrides may point at (comma separated)
+  METRICS_NAMESPACE                CloudWatch EMF namespace (default ConnectFlowPromotion)
   FORCE_IMPORT_WITH_DUMMIES        import even with dummy references (default false)
   STRICT_NO_RANDOM_SUBSTITUTION    deterministic dummy UUIDs only (default true)
   STRIP_DATA_TABLE_BLOCKS          drop Data Table blocks the target cannot satisfy (default false)
