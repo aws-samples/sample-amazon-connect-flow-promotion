@@ -53,6 +53,30 @@ locals {
     "connect:BatchUpdateDataTableValue",
   ] : []
 
+  # Versions: a snapshot before an existing resource is overwritten
+  # (CREATE_VERSION_BEFORE_UPDATE) and the version a release alias points at.
+  # Releases cover flows and modules only, so views need theirs only for the snapshot.
+  importer_version_actions = concat(
+    var.create_version_before_update || local.release_alias_enabled ? [
+      "connect:CreateContactFlowVersion",
+      "connect:CreateContactFlowModuleVersion",
+    ] : [],
+    var.create_version_before_update ? ["connect:CreateViewVersion"] : [],
+  )
+
+  # Release alias (RELEASE_ALIAS_NAME): find the alias, create it or move it,
+  # and move it back if a later resource of the same release fails. No delete.
+  importer_alias_actions = local.release_alias_enabled ? [
+    "connect:ListContactFlowAliases",
+    "connect:DescribeContactFlowAlias",
+    "connect:CreateContactFlowAlias",
+    "connect:UpdateContactFlowAlias",
+    "connect:ListContactFlowModuleAliases",
+    "connect:DescribeContactFlowModuleAlias",
+    "connect:CreateContactFlowModuleAlias",
+    "connect:UpdateContactFlowModuleAlias",
+  ] : []
+
   phone_numbers_arn = "arn:${local.partition}:connect:${local.region}:${local.account_id}:phone-number/*"
   ssm_mapping_arns = [
     "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter/connect-flow-promotion/${var.target_env}/flow-mappings",
@@ -63,7 +87,7 @@ locals {
 data "aws_iam_policy_document" "importer" {
   statement {
     sid       = "ManageTargetConnectInstance"
-    actions   = concat(local.importer_connect_actions, local.importer_mapping_write_actions)
+    actions   = concat(local.importer_connect_actions, local.importer_mapping_write_actions, local.importer_version_actions, local.importer_alias_actions)
     resources = [local.target_instance_arn, "${local.target_instance_arn}/*", local.phone_numbers_arn]
   }
 
@@ -73,21 +97,55 @@ data "aws_iam_policy_document" "importer" {
     resources = [local.export_bucket_arn]
   }
 
-  # Read exports, archive them (copy + delete), write diagnostics / mappings.
+  # Templates: exports and the pipeline's plan deliveries.
   statement {
-    sid = "ReadArchiveExports"
-    actions = [
-      "s3:GetObject",
-      "s3:GetObjectTagging",
-      "s3:PutObject",
-      "s3:PutObjectTagging",
-      "s3:DeleteObject",
-    ]
+    sid     = "ReadTemplates"
+    actions = ["s3:GetObject", "s3:GetObjectTagging"]
     resources = [
       "${local.export_bucket_arn}/${var.export_prefix}/*",
-      "${local.export_bucket_arn}/${var.archive_root}/*",
-      "${local.export_bucket_arn}/${local.mapping_s3_key}",
+      "${local.export_bucket_arn}/${local.plan_prefix}/*",
     ]
+  }
+
+  # Archiving (copy under archive_root, then delete the imported object and
+  # its older versions) only when ARCHIVE_AFTER_IMPORT is on. CopyObject
+  # copies the source tag-set by default, hence PutObjectTagging.
+  dynamic "statement" {
+    for_each = local.archive_after_import ? [1] : []
+    content {
+      sid       = "ArchiveImportedTemplates"
+      actions   = ["s3:PutObject", "s3:PutObjectTagging"]
+      resources = ["${local.export_bucket_arn}/${var.archive_root}/*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.archive_after_import ? [1] : []
+    content {
+      sid       = "RemoveImportedTemplates"
+      actions   = ["s3:DeleteObject"]
+      resources = ["${local.export_bucket_arn}/${var.export_prefix}/*"]
+    }
+  }
+
+  # Rejected module content (DUMP_INVALID_MODULE_CONTENT), this environment's folder only.
+  dynamic "statement" {
+    for_each = var.dump_invalid_module_content ? [1] : []
+    content {
+      sid       = "WriteInvalidModuleDiagnostics"
+      actions   = ["s3:PutObject"]
+      resources = ["${local.export_bucket_arn}/${var.archive_root}/invalid-modules/${var.target_env}/*"]
+    }
+  }
+
+  # S3 mapping store: one document per target environment, read-modify-write.
+  dynamic "statement" {
+    for_each = var.mapping_storage == "s3" ? [1] : []
+    content {
+      sid       = "MappingS3"
+      actions   = ["s3:GetObject", "s3:PutObject"]
+      resources = ["${local.export_bucket_arn}/${local.mapping_s3_key}"]
+    }
   }
 
   statement {

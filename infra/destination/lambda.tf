@@ -22,8 +22,16 @@ locals {
       MAPPING_TABLE_NAME            = local.mapping_table_name
       MAPPING_S3_BUCKET             = local.export_bucket_name
       MAPPING_S3_KEY                = local.mapping_s3_key
-      ARCHIVE_AFTER_IMPORT          = tostring(var.archive_after_import)
+      ARCHIVE_AFTER_IMPORT          = tostring(local.archive_after_import)
       ARCHIVE_ROOT                  = var.archive_root
+      PLAN_PREFIX                   = local.plan_prefix
+      ROLLBACK_ON_FAILURE           = tostring(var.rollback_on_failure)
+      PREFLIGHT                     = tostring(var.preflight)
+      CREATE_VERSION_BEFORE_UPDATE  = tostring(var.create_version_before_update)
+      RELEASE_ALIAS_NAME            = var.release_alias_name
+      IMPORT_UNPUBLISHED            = tostring(var.import_unpublished)
+      ALLOWED_OVERRIDE_ACCOUNTS     = join(",", var.allowed_override_accounts)
+      METRICS_NAMESPACE             = var.metrics_namespace
       SNS_NOTIFICATION_TOPIC_ARN    = aws_sns_topic.import_notifications.arn
       FORCE_IMPORT_WITH_DUMMIES     = tostring(var.force_import_with_dummies)
       STRICT_NO_RANDOM_SUBSTITUTION = tostring(var.strict_no_random_substitution)
@@ -61,6 +69,10 @@ module "importer" {
   async_retry_attempts = 0
   environment          = local.importer_env
   policy_json          = data.aws_iam_policy_document.importer.json
+
+  alarm_actions     = local.alarm_actions
+  metric_alarms     = ["ResourcesFailed", "ResourcesRolledBack", "LeftoverStubs"]
+  metrics_namespace = var.metrics_namespace
 
   permissions_boundary_arn = var.permissions_boundary_arn
   kms_key_arn              = var.kms_key_arn

@@ -5,7 +5,7 @@
 # Import notifications (importer SNS_NOTIFICATION_TOPIC_ARN)
 # ---------------------------------------------------------------------------
 resource "aws_sns_topic" "import_notifications" {
-  name              = "${var.name_prefix}-import-notifications"
+  name              = local.import_notification_topic_name
   kms_master_key_id = coalesce(var.kms_key_arn, "alias/aws/sns")
 }
 

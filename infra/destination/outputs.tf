@@ -36,6 +36,16 @@ output "import_notification_topic_arn" {
   value       = aws_sns_topic.import_notifications.arn
 }
 
+output "alarm_topic_arn" {
+  description = "SNS topic the importer alarms notify (null when enable_alarms = false)."
+  value       = local.alarm_topic_arn
+}
+
+output "promotion_trusted_role_arns" {
+  description = "Exact pipeline role ARNs the promotion role trusts (the pipeline stack must create its CodeBuild role with this name)."
+  value       = sort(values(local.pipeline_role_arns))
+}
+
 output "batch_import_test_payload" {
   description = "Payload for a manual batch import (aws lambda invoke --payload ...)."
   value = jsonencode({
