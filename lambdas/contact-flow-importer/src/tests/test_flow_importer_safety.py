@@ -25,6 +25,7 @@ import sys
 from unittest.mock import ANY
 
 import pytest
+from botocore.exceptions import ClientError
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if SRC not in sys.path:
@@ -366,13 +367,23 @@ def test_publish_release_reverts_every_alias_it_moved_on_failure(wired, fake):
         "Fourth": "release_failed",
     }
     assert fake.aliases[first["Id"]]["al1"]["Version"] == 1  # moved back
-    assert fake.aliases[second["Id"]] == {}  # created by this call, deleted again
+    # Created by this call: kept (nothing references it yet), never deleted.
+    assert [a["Version"] for a in fake.aliases[second["Id"]].values()] == [1]
+    assert "kept" in rows["Second"]["note"] and not [c for c in fake.calls if c[0].startswith("delete_")]
     assert "AccessDeniedException" in rows["Third"]["error"]
     assert rows["Fourth"]["error"] == "not attempted: release stopped after contact_flow Third failed"
     assert fake.calls_to("list_contact_flow_aliases") and fourth["Id"] not in fake.versions
     # A revert that fails is reported on its row; the other reverts still run.
-    fake.aliases = {}
-    fake.fail_on["delete_contact_flow_alias"] = {"First"}
+    # Only moving First's alias BACK to version 1 fails; moving it forward works.
+    fake.aliases = {first["Id"]: {"al1": {"AliasId": "al1", "AliasName": "prod", "Version": 1, "Arn": "alias/al1"}}}
+    move_forward = fake.update_contact_flow_alias
+
+    def failing_revert(**kw):
+        if kw["ContactFlowVersion"] == 1:
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "denied"}}, "UpdateContactFlowAlias")
+        return move_forward(**kw)
+
+    fake.update_contact_flow_alias = failing_revert
     rows = {r["resource_name"]: r for r in flow_importer.publish_release("prod", results)}
     assert rows["First"]["status"] == "release_failed" and rows["First"]["error"].startswith("revert failed:")
     assert rows["Second"]["status"] == "release_reverted"

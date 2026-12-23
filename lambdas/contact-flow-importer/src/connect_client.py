@@ -34,7 +34,6 @@ Responsibilities:
   - find_alias              : ListContactFlowAliases / ListContactFlowModuleAliases, matched by name
   - create_alias            : CreateContactFlowAlias / CreateContactFlowModuleAlias
   - update_alias            : UpdateContactFlowAlias / UpdateContactFlowModuleAlias
-  - delete_alias            : DeleteContactFlowAlias / DeleteContactFlowModuleAlias
 
 Previous state for a rollback is written back with the ordinary update
 calls (``update_flow_content`` / ``update_module_content`` /
@@ -75,7 +74,6 @@ _ALIAS_API: Dict[str, Dict[str, str]] = {
         "list_key": "ContactFlowAliasSummaryList",
         "create": "create_contact_flow_alias",
         "update": "update_contact_flow_alias",
-        "delete": "delete_contact_flow_alias",
     },
     "contact_flow_module": {
         "id": "ContactFlowModuleId",
@@ -84,7 +82,6 @@ _ALIAS_API: Dict[str, Dict[str, str]] = {
         "list_key": "ContactFlowModuleAliasSummaryList",
         "create": "create_contact_flow_module_alias",
         "update": "update_contact_flow_module_alias",
-        "delete": "delete_contact_flow_module_alias",
     },
 }
 #: DescribeView errors meaning "no published ($LATEST) content" - the view is retried as ``:$SAVED``.
@@ -622,13 +619,3 @@ class ConnectClient:
             **{api["id"]: resource_id, api["version"]: int(version)},
         )
 
-    def delete_alias(self, resource_type: str, resource_id: str, alias_id: str) -> None:
-        """Delete an alias (used only to undo an alias created moments earlier by the same release)."""
-        api = _ALIAS_API[resource_type]
-        retry_operation(
-            getattr(self.client, api["delete"]),
-            operation_name=api["delete"],
-            InstanceId=self.instance_id,
-            AliasId=alias_id,
-            **{api["id"]: resource_id},
-        )

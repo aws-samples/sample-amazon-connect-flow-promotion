@@ -257,8 +257,9 @@ def publish_release(alias_name: str, results: List[Dict[str, Any]]) -> List[Dict
     Called only after an apply run finished without failures. For each flow / module row with status
     created / updated / unchanged: create a version, then create the alias or move it to that version.
     On the first failure every alias this call already moved is moved back to its previous version (an
-    alias this call created is deleted again) and the rows not yet attempted are reported as failed:
-    after a failed release no alias differs from before the call. Versions stay (they are immutable).
+    alias this call created is kept, unreferenced) and the rows not yet attempted are reported as failed:
+    after a failed release every pre-existing alias points where it did before. Versions stay (they are
+    immutable).
 
     Returns ``[{"resource_type", "resource_name", "id", "version", "alias_id", "previous_version"?,
     "status": "released" | "release_failed" | "release_reverted", "error"?}]``.
@@ -1273,11 +1274,16 @@ def _move_alias(row: Dict[str, Any], alias_name: str) -> None:
 
 
 def _revert_alias(row: Dict[str, Any], alias_name: str) -> None:
-    """Undo ``_move_alias`` for one row: alias back to its previous version, or deleted if this call created it."""
+    """Undo ``_move_alias`` for one row: move the alias back to its previous version.
+
+    An alias this call created is kept: nothing can reference an alias that
+    did not exist before the call, so it carries no live traffic, and keeping
+    it means the importer never needs a Connect delete permission.
+    """
     resource_type, resource_id = row["resource_type"], row["id"]
     try:
         if row.get("previous_version") is None:
-            _CONNECT_CLIENT.delete_alias(resource_type, resource_id, row["alias_id"])
+            row["note"] = "alias created by this release kept; nothing references it yet"
         else:
             _CONNECT_CLIENT.update_alias(resource_type, resource_id, row["alias_id"], row["previous_version"])
         row["status"] = "release_reverted"

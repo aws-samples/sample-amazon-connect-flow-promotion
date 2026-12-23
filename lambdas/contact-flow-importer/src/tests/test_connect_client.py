@@ -115,7 +115,7 @@ def test_find_alias_pages_through_and_matches_by_exact_name(stubbed):
     assert connect.find_alias("contact_flow_module", MODULE, "prod") is None
 
 
-def test_alias_create_update_delete_for_flows_and_modules(stubbed):
+def test_alias_create_and_update_for_flows_and_modules(stubbed):
     connect, stubber = stubbed
     stubber.add_response(
         "create_contact_flow_alias",
@@ -127,7 +127,6 @@ def test_alias_create_update_delete_for_flows_and_modules(stubbed):
         {},
         {"InstanceId": IID, "ContactFlowId": FLOW, "AliasId": "a1", "ContactFlowVersion": 3},
     )
-    stubber.add_response("delete_contact_flow_alias", {}, {"InstanceId": IID, "ContactFlowId": FLOW, "AliasId": "a1"})
     stubber.add_response(
         "create_contact_flow_module_alias",
         {"Id": "m1"},
@@ -138,15 +137,11 @@ def test_alias_create_update_delete_for_flows_and_modules(stubbed):
         {},
         {"InstanceId": IID, "ContactFlowModuleId": MODULE, "AliasId": "m1", "ContactFlowModuleVersion": 1},
     )
-    stubber.add_response(
-        "delete_contact_flow_module_alias", {}, {"InstanceId": IID, "ContactFlowModuleId": MODULE, "AliasId": "m1"}
-    )
     assert connect.create_alias("contact_flow", FLOW, "prod", 4, "d") == "a1"
     connect.update_alias("contact_flow", FLOW, "a1", 3)
-    connect.delete_alias("contact_flow", FLOW, "a1")
     assert connect.create_alias("contact_flow_module", MODULE, "prod", 2) == "m1"
     connect.update_alias("contact_flow_module", MODULE, "m1", 1)
-    connect.delete_alias("contact_flow_module", MODULE, "m1")
+    assert not hasattr(connect, "delete_alias")  # the importer never deletes Connect resources
 
 
 def test_version_calls_are_retried_on_throttling(stubbed):
