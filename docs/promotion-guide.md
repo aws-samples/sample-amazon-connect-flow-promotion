@@ -90,9 +90,8 @@ It re-exports the instance's current state, so S3, Git and `manifest.json` conve
 event was lost (no trail, a CloudTrail delivery gap, an event that exhausted its retries). Unchanged
 resources make no commit.
 
-The payload has no `instance_id`, so the exporter needs `CONNECT_INSTANCE_ID`, which the source stack
-does not set. See [infra/README.md](../infra/README.md#notes-and-decisions) for the one-line fix and
-[troubleshooting](troubleshooting.md#export) for the symptom.
+The payload has no `instance_id`, so the exporter uses `CONNECT_INSTANCE_ID`, which the source stack
+sets to the source instance ([infra/README.md](../infra/README.md#notes-and-decisions)).
 
 ### What a template looks like
 

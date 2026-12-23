@@ -139,7 +139,7 @@ EMF metrics (namespace `METRICS_NAMESPACE`, default `ConnectFlowPromotion`; dime
 | `INFRA_ENV` | yes | - |
 | `S3_PREFIX` | no | `connect-exports` |
 | `AWS_REGION` | no | set by Lambda |
-| `CONNECT_INSTANCE_ID` | for `bulk_export` requests without `instance_id` | - (the source stack does not set it) |
+| `CONNECT_INSTANCE_ID` | for `bulk_export` requests without `instance_id` | - (the source stack sets the source instance ID) |
 | `ENABLE_ARN_SUBSTITUTION` | no | `true` |
 | `STRICT_ARN_SUBSTITUTION` | no | `true` |
 | `MIRROR_DELETIONS` | no | `true` |

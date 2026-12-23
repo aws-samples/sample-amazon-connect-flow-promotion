@@ -117,8 +117,7 @@ Steps 1-4 and 7 below are this path; steps 5 and 6 are the optional pipeline sho
    the S3 write, so Lambda retries it and the DLQ and an alarm catch it.
    Publishing a resource named `rd-flow-bulk`, `rd-module-bulk` or `rd-view-bulk` exports all
    resources of that type, writes `manifest.json` and removes files of deleted resources. The
-   source stack also schedules a daily reconciliation bulk export that repairs missed events; it
-   needs the exporter's `CONNECT_INSTANCE_ID`, which the stack does not set
+   source stack also schedules a daily reconciliation bulk export that repairs missed events
    ([details](infra/README.md#notes-and-decisions)).
 
 **Promote (tooling account)** - optional

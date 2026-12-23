@@ -474,6 +474,10 @@ run "existing_instance_with_options" {
     condition     = strcontains(aws_cloudwatch_event_rule.connect_changes[0].event_pattern, "11111111-2222-3333-4444-555555555555")
     error_message = "export rule must be scoped to the source instance (prevents an import -> export loop)"
   }
+  assert {
+    condition     = local.exporter_environment["CONNECT_INSTANCE_ID"] == "11111111-2222-3333-4444-555555555555"
+    error_message = "the exporter needs CONNECT_INSTANCE_ID, or the reconciliation bulk_export is rejected with 400"
+  }
 }
 
 run "missing_existing_instance_rejected" {

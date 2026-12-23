@@ -48,6 +48,11 @@ locals {
 
   exporter_env = { for k, v in local.exporter_env_all : k => v if v != "" }
 
+  # CONNECT_INSTANCE_ID is the default and only allowed instance for {"action": "bulk_export"}
+  # (the reconciliation schedule). It is added after the filter: a created instance's ID is
+  # unknown until apply, and an unknown value would make every key of the filtered map unknown.
+  exporter_environment = merge(local.exporter_env, { CONNECT_INSTANCE_ID = local.source_instance_id })
+
   # EventBridge rules whose undeliverable events may land in the exporter's DLQ.
   exporter_dlq_event_sources = concat(aws_cloudwatch_event_rule.connect_changes[*].arn, aws_cloudwatch_event_rule.reconcile[*].arn)
 }
@@ -65,7 +70,7 @@ module "exporter" {
   timeout_seconds       = var.exporter_timeout_seconds
   memory_mb             = var.exporter_memory_mb
   reserved_concurrency  = var.exporter_reserved_concurrency
-  environment           = local.exporter_env
+  environment           = local.exporter_environment
   policy_json           = data.aws_iam_policy_document.exporter.json
   dlq_event_source_arns = local.exporter_dlq_event_sources
 

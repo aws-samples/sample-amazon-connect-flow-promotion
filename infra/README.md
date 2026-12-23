@@ -294,12 +294,10 @@ aws cloudwatch set-alarm-state --alarm-name <prefix>-<env>-flow-exporter-errors 
   `{"action": "bulk_export", "resource_types": ["contact_flow_module", "view", "contact_flow"]}` to
   the exporter on `reconcile_schedule_expression`. It re-exports the instance's current state, so S3,
   Git and `manifest.json` converge after a lost or failed change event. Resources whose content did
-  not change make no commit. The payload has no `instance_id`, so the exporter falls back to its
-  `CONNECT_INSTANCE_ID` environment variable and rejects the request (400,
-  `instance_id is required`) when that is unset. The source stack does not set
-  `CONNECT_INSTANCE_ID`: add `CONNECT_INSTANCE_ID = local.source_instance_id` to the exporter
-  environment in [`source/lambda.tf`](source/lambda.tf) for the schedule to export anything (see
-  [troubleshooting](../docs/troubleshooting.md#export)).
+  not change make no commit. The payload has no `instance_id`; the exporter uses its
+  `CONNECT_INSTANCE_ID` environment variable, which the source stack sets to the source instance.
+  If you deploy the exporter with other tooling, set it too, or the request is rejected (400,
+  `instance_id is required`, see [troubleshooting](../docs/troubleshooting.md#export)).
 * **Git.** The Bitbucket secret is created **without a value**; set it out-of-band
   (`aws secretsmanager put-secret-value --secret-id <bitbucket_secret_name> --secret-string file://creds.json`,
   `{"username": "...", "password": "<HTTP access token>"}`). For a Git server behind a private CA,
