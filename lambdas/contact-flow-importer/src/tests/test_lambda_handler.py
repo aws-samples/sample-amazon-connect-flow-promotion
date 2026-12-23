@@ -14,6 +14,9 @@ Regressions locked down:
   resolver per invocation (a cached Name -> ARN map resolved to deleted flows).
 * A batch is multi-pass: two flows that reference each other both import.
 * Failed documents stay in place for the next run; imported ones are archived.
+* Archiving moved only the imported key, so three runs over three saves
+  applied 11:00, then 10:00, then 09:00. Older versions now leave the prefix
+  with the imported one.
 """
 
 import json
@@ -184,7 +187,30 @@ def test_batch_import_is_multi_pass_latest_version_only(aws, fake):
     assert body["cycles"] == [["contact_flow:A", "contact_flow:B"]]
     by_name = {f["Name"]: f for f in fake.flows.values()}
     assert json.loads(by_name["A"]["Content"])["Actions"][0]["Parameters"]["ContactFlowId"] == by_name["B"]["Arn"]
-    assert _key("A", "20261001T000000Z") in _keys(aws)  # superseded version not imported / archived
+    # The superseded version is never imported, and leaves the prefix with the version that was.
+    assert body["archived"] == 2 and body["archived_superseded"] == 1
+    assert any(k.endswith(_key("A", "20261001T000000Z")) and "/superseded/" in k for k in _keys(aws))
+    assert not any(k.startswith("connect-exports/") for k in _keys(aws))
+
+
+def _marked_payload(name, marker):
+    """Flow payload whose single action identifier tells which save it came from."""
+    payload = _payload(name)
+    payload["content"]["Actions"][0]["Identifier"] = marker
+    payload["content"]["StartAction"] = marker
+    return payload
+
+
+def test_repeated_imports_never_walk_back_through_history(aws, fake):
+    """Three saves, three runs: every run leaves the newest content; older saves are never re-applied."""
+    for hour in ("09", "10", "11"):
+        _put(aws, _key("A", f"20261029T{hour}0000Z"), _marked_payload("A", f"save-{hour}"))
+    markers = []
+    for _ in range(3):
+        lambda_handler.handler({"action": "batch_import", "source_env": "dev01"})
+        markers.append(json.loads(fake.flow_named("A")["Content"])["StartAction"])
+    assert markers == ["save-11", "save-11", "save-11"]
+    assert all(k.startswith("archive/") for k in _keys(aws))
 
 
 def test_batch_partial_failure_returns_207_and_notifies(aws, fake, monkeypatch):

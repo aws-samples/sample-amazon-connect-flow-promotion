@@ -31,7 +31,7 @@ Environment variables:
   MAPPING_TABLE_NAME               DynamoDB store (default connect-flow-mappings)
   MAPPING_S3_BUCKET                S3 store bucket (required when MAPPING_STORAGE=s3; no default)
   MAPPING_S3_KEY                   S3 store key (default connect-flow-promotion/flow-mappings/{TARGET_ENV}.json)
-  ARCHIVE_AFTER_IMPORT             move processed S3 objects (default true)
+  ARCHIVE_AFTER_IMPORT             move imported S3 objects and their older versions (default false)
   ARCHIVE_ROOT                     archive prefix (default archive)
   FORCE_IMPORT_WITH_DUMMIES        import even with dummy references (default false)
   STRICT_NO_RANDOM_SUBSTITUTION    deterministic dummy UUIDs only (default true)

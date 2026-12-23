@@ -100,6 +100,7 @@ class _PassContext:
     trigger: str = "batch"
     change_id: Optional[str] = None
     info: Dict[str, Any] = field(default_factory=dict)
+    superseded_archived: int = 0
 
 
 # ==========================================================================
@@ -442,20 +443,24 @@ def _run_prefix_passes(bucket: str, prefix: str, source_env: str, max_passes: in
 
 
 def _archive_after_success(ctx: _PassContext) -> int:
-    """Move imported objects under ``ARCHIVE_ROOT`` (``ARCHIVE_AFTER_IMPORT``, default true).
+    """Archive imported keys and their older versions (``ARCHIVE_AFTER_IMPORT``, default false).
 
     Only successfully imported keys are archived: a failed key stays in
-    place so the next scheduled batch retries it automatically.
+    place so the next scheduled batch retries it automatically. Older
+    versions of an imported resource go with it, so a later run can never
+    pick an older save. Off by default so an importer reading a bucket it
+    does not own never mutates it; the destination stack turns it on for
+    its own import bucket. Returns the number of imported keys moved.
     """
     raw = os.environ.get("ARCHIVE_AFTER_IMPORT")
-    if raw is not None and raw.strip() and raw.strip().lower() not in _TRUTHY:
+    if raw is None or raw.strip().lower() not in _TRUTHY:
+        return 0
+    if not ctx.imported:
         return 0
     archive_root = os.environ.get("ARCHIVE_ROOT", "archive")
-    archived = 0
-    for key in sorted(ctx.imported):
-        if flow_importer._S3_CLIENT.archive_object(ctx.bucket, key, archive_root):
-            archived += 1
-    return archived
+    outcome = flow_importer._S3_CLIENT.archive_imported(ctx.bucket, sorted(ctx.imported), archive_root)
+    ctx.superseded_archived = int(outcome.get("superseded", 0))
+    return int(outcome.get("archived", 0))
 
 
 def _finalise_passes(ctx: _PassContext) -> Dict[str, Any]:
@@ -474,6 +479,7 @@ def _finalise_passes(ctx: _PassContext) -> Dict[str, Any]:
             "max_passes": ctx.max_passes,
             "stopped_early": ctx.stopped_early,
             "archived": archived,
+            "archived_superseded": ctx.superseded_archived,
             "leftover_stubs": leftovers,
             "order": ctx.info.get("order", []),
             "cycles": ctx.info.get("cycles", []),

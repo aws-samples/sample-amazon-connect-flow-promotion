@@ -30,6 +30,7 @@ Responsibilities:
   - get_flow                 : read and parse one export document
   - list_flows               : newest export key per resource under a prefix
   - find_latest_flow_export  : newest export key for one resource name
+  - archive_imported         : move imported keys and every OLDER version of them
   - archive_object           : move one object under the archive root
   - put_json                 : write a diagnostic JSON document
 """
@@ -282,6 +283,80 @@ class S3Client:
         logger.info("Latest export for %s: %s", flow_name, best[1])
         return best[1]
 
+    def archive_imported(self, bucket: str, keys: List[str], archive_root: Optional[str] = None) -> Dict[str, int]:
+        """Archive imported ``keys`` and every OLDER version of the same resources.
+
+        Moving only the imported key would leave the previous saves under the
+        prefix, and the next run would pick the newest of those and re-apply
+        older content. Each folder is listed once; for every imported key the
+        strictly older versions (same folder, same ``name_match_key`` stem,
+        older timestamp / LastModified) go to ``{root}/superseded/...`` first,
+        then the key itself to ``{root}/imported/...``. Newer versions are
+        never touched. When an older version cannot be moved, the imported
+        key is left in place too: the next run then re-imports the newest
+        content (unchanged) instead of falling back to an older save. Never
+        raises.
+
+        Args:
+            bucket: bucket holding ``keys`` (the archive lives in the same bucket).
+            keys: imported keys.
+            archive_root: archive prefix (``ARCHIVE_ROOT``).
+
+        Returns:
+            ``{"archived": imported keys moved, "superseded": older versions moved, "kept": imported keys left}``.
+        """
+        root = (archive_root or self.archive_root or "archive").strip("/")
+        outcome = {"archived": 0, "superseded": 0, "kept": 0}
+        by_folder: Dict[str, List[str]] = {}
+        for key in sorted(set(keys)):
+            by_folder.setdefault(self._split_export_key(key)[0], []).append(key)
+        for folder, imported in sorted(by_folder.items()):
+            try:
+                versions = self._folder_versions(bucket, folder)
+            except Exception as exc:  # noqa: BLE001 - archiving is housekeeping
+                logger.warning("Could not list s3://%s/%s/ to archive imported keys: %s", bucket, folder, exc)
+                outcome["kept"] += len(imported)
+                continue
+            for key in imported:
+                siblings = versions.get(name_match_key(self._split_export_key(key)[2]), [])
+                own = next((rank for rank, sibling in siblings if sibling == key), None)
+                if own is None:
+                    logger.warning(
+                        "s3://%s/%s is not in the folder listing any more; nothing archived for it", bucket, key
+                    )
+                    outcome["kept"] += 1
+                    continue
+                older = sorted(sibling for rank, sibling in siblings if rank < own)
+                moved = sum(1 for sibling in older if self.archive_object(bucket, sibling, root, status="superseded"))
+                outcome["superseded"] += moved
+                if moved < len(older):
+                    logger.error(
+                        "%s of %s older version(s) of s3://%s/%s could not be archived; the imported key is left in "
+                        "place so the next run re-imports it instead of an older save",
+                        len(older) - moved,
+                        len(older),
+                        bucket,
+                        key,
+                    )
+                    outcome["kept"] += 1
+                elif self.archive_object(bucket, key, root):
+                    outcome["archived"] += 1
+                else:
+                    outcome["kept"] += 1
+        if outcome["superseded"]:
+            logger.info("Archived %s superseded version(s) of imported resources", outcome["superseded"])
+        return outcome
+
+    def _folder_versions(self, bucket: str, folder: str) -> Dict[str, List[Tuple[Rank, str]]]:
+        """``{name_match_key(stem): [(rank, key)]}`` for the export keys directly in ``folder``."""
+        versions: Dict[str, List[Tuple[Rank, str]]] = {}
+        for obj in self._scan(bucket, f"{folder}/" if folder else ""):
+            key = obj["Key"]
+            key_folder, _, stem = self._split_export_key(key)
+            if key_folder == folder and self._is_export_key(key):
+                versions.setdefault(name_match_key(stem), []).append((self._rank(key, obj), key))
+        return versions
+
     def archive_object(
         self, bucket: str, key: str, archive_root: Optional[str] = None, status: str = "imported"
     ) -> Optional[str]:
@@ -296,7 +371,7 @@ class S3Client:
             bucket: bucket holding ``key`` (the archive lives in the same bucket).
             key: object to move.
             archive_root: archive prefix (``ARCHIVE_ROOT``).
-            status: sub-folder (``imported``).
+            status: sub-folder (``imported``, or ``superseded`` for older versions).
 
         Returns:
             The archive key, or None when archiving failed.
