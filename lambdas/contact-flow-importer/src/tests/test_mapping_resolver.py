@@ -97,9 +97,26 @@ class FakeConnect:
         self.fail_update_for: set = set()
         self.module_failures: Dict[str, int] = {}
         self.module_problem: Optional[str] = None
+        # resource id -> list of version snapshots (version n is index n - 1)
+        self.versions: Dict[str, List[Any]] = {}
+        # resource id -> alias id -> {"AliasId", "AliasName", "Version", "Arn"}
+        self.aliases: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        # API method name -> resource names (or "*") whose call raises AccessDeniedException
+        self.fail_on: Dict[str, set] = {}
 
     def _record(self, name: str, kwargs: Dict[str, Any]) -> None:
         self.calls.append((name, kwargs))
+
+    def _name_of(self, resource_id: str) -> str:
+        for table in (self.flows, self.modules, self.views):
+            if resource_id in table:
+                return table[resource_id]["Name"]
+        return ""
+
+    def _maybe_fail(self, method: str, resource_id: str) -> None:
+        names = self.fail_on.get(method) or set()
+        if "*" in names or self._name_of(resource_id) in names:
+            raise _err("AccessDeniedException")
 
     def calls_to(self, name: str) -> List[Dict[str, Any]]:
         return [kw for n, kw in self.calls if n == name]
@@ -156,6 +173,7 @@ class FakeConnect:
 
     def update_contact_flow_content(self, **kw):
         self._record("update_contact_flow_content", kw)
+        self._maybe_fail("update_contact_flow_content", kw["ContactFlowId"])
         flow = self.flows[kw["ContactFlowId"]]
         if flow["Name"] in self.fail_update_for:
             raise _err("InvalidContactFlowException")
@@ -164,7 +182,90 @@ class FakeConnect:
         return {}
 
     def describe_contact_flow(self, **kw):
+        self._record("describe_contact_flow", kw)
+        self._maybe_fail("describe_contact_flow", kw["ContactFlowId"])
         return {"ContactFlow": dict(self.flows[kw["ContactFlowId"]])}
+
+    # -- versions and aliases (flows, modules, views share one store keyed by resource id)
+    def _create_version(self, method: str, resource_id: str, snapshot: Any, kw: Dict[str, Any]) -> int:
+        self._record(method, kw)
+        self._maybe_fail(method, resource_id)
+        self.versions.setdefault(resource_id, []).append(json.loads(json.dumps(snapshot)))
+        return len(self.versions[resource_id])
+
+    def create_contact_flow_version(self, **kw):
+        flow = self.flows[kw["ContactFlowId"]]
+        version = self._create_version("create_contact_flow_version", flow["Id"], flow["Content"], kw)
+        return {"ContactFlowArn": flow["Arn"], "Version": version}
+
+    def create_contact_flow_module_version(self, **kw):
+        module = self.modules[kw["ContactFlowModuleId"]]
+        version = self._create_version("create_contact_flow_module_version", module["Id"], module.get("Content"), kw)
+        return {"ContactFlowModuleArn": module["Arn"], "Version": version}
+
+    def create_view_version(self, **kw):
+        view = self.views[kw["ViewId"]]
+        version = self._create_version("create_view_version", view["Id"], view.get("Content"), kw)
+        return {"View": dict(view, Version=version)}
+
+    def _list_aliases(self, method: str, resource_id: str, key: str, kw: Dict[str, Any]):
+        self._record(method, kw)
+        self._maybe_fail(method, resource_id)
+        return {key: [dict(a) for a in self.aliases.get(resource_id, {}).values()]}
+
+    def _create_alias(self, method: str, resource_id: str, version: int, kw: Dict[str, Any]):
+        self._record(method, kw)
+        self._maybe_fail(method, resource_id)
+        alias_id = str(uuid.uuid4())
+        self.aliases.setdefault(resource_id, {})[alias_id] = {
+            "AliasId": alias_id,
+            "AliasName": kw["AliasName"],
+            "Version": version,
+            "Arn": f"alias/{alias_id}",
+        }
+        return {"Id": alias_id}
+
+    def _update_alias(self, method: str, resource_id: str, version: int, kw: Dict[str, Any]):
+        self._record(method, kw)
+        self._maybe_fail(method, resource_id)
+        self.aliases[resource_id][kw["AliasId"]]["Version"] = version
+        return {}
+
+    def _delete_alias(self, method: str, resource_id: str, kw: Dict[str, Any]):
+        self._record(method, kw)
+        self._maybe_fail(method, resource_id)
+        self.aliases[resource_id].pop(kw["AliasId"])
+        return {}
+
+    def list_contact_flow_aliases(self, **kw):
+        return self._list_aliases("list_contact_flow_aliases", kw["ContactFlowId"], "ContactFlowAliasSummaryList", kw)
+
+    def create_contact_flow_alias(self, **kw):
+        return self._create_alias("create_contact_flow_alias", kw["ContactFlowId"], kw["ContactFlowVersion"], kw)
+
+    def update_contact_flow_alias(self, **kw):
+        return self._update_alias("update_contact_flow_alias", kw["ContactFlowId"], kw["ContactFlowVersion"], kw)
+
+    def delete_contact_flow_alias(self, **kw):
+        return self._delete_alias("delete_contact_flow_alias", kw["ContactFlowId"], kw)
+
+    def list_contact_flow_module_aliases(self, **kw):
+        return self._list_aliases(
+            "list_contact_flow_module_aliases", kw["ContactFlowModuleId"], "ContactFlowModuleAliasSummaryList", kw
+        )
+
+    def create_contact_flow_module_alias(self, **kw):
+        return self._create_alias(
+            "create_contact_flow_module_alias", kw["ContactFlowModuleId"], kw["ContactFlowModuleVersion"], kw
+        )
+
+    def update_contact_flow_module_alias(self, **kw):
+        return self._update_alias(
+            "update_contact_flow_module_alias", kw["ContactFlowModuleId"], kw["ContactFlowModuleVersion"], kw
+        )
+
+    def delete_contact_flow_module_alias(self, **kw):
+        return self._delete_alias("delete_contact_flow_module_alias", kw["ContactFlowModuleId"], kw)
 
     # -- modules
     def list_contact_flow_modules(self, **kw):
@@ -181,10 +282,12 @@ class FakeConnect:
             raise _err("InvalidContactFlowModuleException", [{"message": self.module_problem}])
         module = self.add_module(kw["Name"], kw.get("Settings"))
         module["Content"] = kw["Content"]
+        module["Description"] = kw.get("Description")
         return {"Id": module["Id"], "Arn": module["Arn"]}
 
     def update_contact_flow_module_content(self, **kw):
         self._record("update_contact_flow_module_content", kw)
+        self._maybe_fail("update_contact_flow_module_content", kw["ContactFlowModuleId"])
         if self.module_problem and self.module_problem.split("'")[1] in kw["Content"]:
             raise _err("InvalidContactFlowModuleException", [{"message": self.module_problem}])
         self.modules[kw["ContactFlowModuleId"]].update({"Content": kw["Content"], "Settings": kw.get("Settings")})
@@ -192,7 +295,14 @@ class FakeConnect:
 
     def update_contact_flow_module_metadata(self, **kw):
         self._record("update_contact_flow_module_metadata", kw)
+        if "Description" in kw:
+            self.modules[kw["ContactFlowModuleId"]]["Description"] = kw["Description"]
         return {}
+
+    def describe_contact_flow_module(self, **kw):
+        self._record("describe_contact_flow_module", kw)
+        self._maybe_fail("describe_contact_flow_module", kw["ContactFlowModuleId"])
+        return {"ContactFlowModule": dict(self.modules[kw["ContactFlowModuleId"]])}
 
     # -- views
     def list_views(self, **kw):
@@ -207,8 +317,15 @@ class FakeConnect:
 
     def update_view_content(self, **kw):
         self._record("update_view_content", kw)
-        self.views[kw["ViewId"]]["Content"] = kw["Content"]
+        self._maybe_fail("update_view_content", kw["ViewId"])
+        self.views[kw["ViewId"]].update({"Content": kw["Content"], "Status": kw["Status"]})
         return {"View": dict(self.views[kw["ViewId"]])}
+
+    def describe_view(self, **kw):
+        self._record("describe_view", kw)
+        view_id = kw["ViewId"].split(":", 1)[0]
+        self._maybe_fail("describe_view", view_id)
+        return {"View": json.loads(json.dumps(self.views[view_id]))}
 
     # -- resources
     def list_lambda_functions(self, **kw):
