@@ -5,22 +5,27 @@
 lambda_handler.py — Contact Flow Exporter (Lambda entry point)
 
 Routes CloudTrail-via-EventBridge Connect events to the exporter: extract the
-resource IDs, obtain the resource's content and name (from the event when
-CloudTrail carried them, else via Describe), then either run a bulk export
-(bulk-trigger names) or export the single resource to S3 + Git.
+resource IDs, Describe the resource (the event is only a trigger - its
+request content is never exported), then either run a bulk export
+(bulk-trigger names) or export the single resource to S3 + Git with the
+event's author, time and ID as audit fields.
 
-Trigger source:
-  EventBridge rule on ``aws.connect`` / "AWS API Call via CloudTrail" for
-  UpdateContactFlowContent, CreateContactFlow, PublishFlowVersion,
-  UpdateContactFlowModuleContent, CreateContactFlowModule,
-  UpdateViewContent, CreateView. The instance ID always comes from the event.
+Trigger sources:
+  * EventBridge rule on ``aws.connect`` / "AWS API Call via CloudTrail" for
+    UpdateContactFlowContent, CreateContactFlow, PublishFlowVersion,
+    UpdateContactFlowModuleContent, CreateContactFlowModule,
+    UpdateViewContent, CreateView. The instance ID always comes from the event.
+  * Direct invoke ``{"action": "bulk_export", "resource_types": [...]}``
+    (optional ``instance_id``, default ``CONNECT_INSTANCE_ID``; all three
+    types by default) - the reconciliation schedule, an operator, or this
+    function itself continuing a bulk run (``continuation``).
 
 Delegates to: event_router (routing, IDs, bulk triggers, deletion mirroring),
-flow_exporter (content sourcing, substitution, S3, Git), bulk_exporter (via
+flow_exporter (Describe, substitution, S3, Git), bulk_exporter (via
 event_router), bitbucket_publisher / codecommit_publisher (Git).
 
 Environment variables:
-  S3_BUCKET (required), INFRA_ENV (required), S3_PREFIX, AWS_REGION,
+  S3_BUCKET (required), INFRA_ENV (required), S3_PREFIX, AWS_REGION, CONNECT_INSTANCE_ID,
   ENABLE_ARN_SUBSTITUTION, STRICT_ARN_SUBSTITUTION, MIRROR_DELETIONS,
   BULK_EXPORT_TRIGGER_NAME, MODULE_BULK_EXPORT_TRIGGER_NAME,
   VIEW_BULK_EXPORT_TRIGGER_NAME, HTTPS_PROXY, HTTP_PROXY, NO_PROXY, LOG_LEVEL,
@@ -31,8 +36,10 @@ Responsibilities:
   - _setup_proxy_environment      : proxy vars + OVERWRITE NO_PROXY (before boto3 import)
   - _validate_environment         : list missing required env vars
   - _build_response               : uniform {statusCode, body}
-  - _extract_event_content        : non-redacted content from the CloudTrail request
-  - _extract_event_resource_name  : resource name when the request carries it
+  - _audit_text                   : bounded, stripped string from the event (or None)
+  - _event_audit                  : changed_by / source_event_time / source_event_id of an event
+  - _bulk_instance_id             : instance of a bulk_export request (payload vs CONNECT_INSTANCE_ID)
+  - _handle_bulk_export_request   : validate and run a direct-invoke bulk export
   - _handle_cloudtrail_event      : CloudTrail event -> bulk or single export
   - handler                       : Lambda entry point
 """
@@ -40,7 +47,8 @@ Responsibilities:
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _setup_proxy_environment() -> None:
@@ -90,7 +98,9 @@ _setup_proxy_environment()
 
 from botocore.exceptions import ClientError  # noqa: E402
 
+import bulk_exporter  # noqa: E402
 from connect_api_client import _get_boto3_clients  # noqa: E402
+from connect_template import PROMOTABLE_TYPES  # noqa: E402
 from event_router import (  # noqa: E402
     SUPPORTED_EVENT_NAMES,
     _is_export_excluded,
@@ -98,7 +108,7 @@ from event_router import (  # noqa: E402
     determine_resource_type,
     extract_resource_ids,
 )
-from flow_exporter import _get_resource_content, export_resource  # noqa: E402
+from flow_exporter import GitPublishError, _describe_resource_full, export_resource  # noqa: E402
 from resource_resolvers import UnresolvedResourceError  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -106,7 +116,9 @@ logging.getLogger().setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
 
 _REQUIRED_ENV = ("S3_BUCKET", "INFRA_ENV")
 _EXPORTABLE_TYPES = ("contact_flow", "contact_flow_module", "view")
-_REDACTED_MARKER = "HIDDEN_DUE_TO_SECURITY_REASONS"
+_MAX_AUDIT_CHARS = 1024
+_BULK_ACTION = "bulk_export"
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
 def _validate_environment() -> List[str]:
@@ -129,49 +141,92 @@ def _build_response(status: int, body: Dict[str, Any]) -> Dict[str, Any]:
     return {"statusCode": status, "body": body}
 
 
-def _extract_event_content(detail: Dict[str, Any]) -> Optional[Any]:
-    """Return content from the CloudTrail request if it was not redacted.
+def _audit_text(value: Any) -> Optional[str]:
+    """A stripped, length-capped string from the event, or None.
 
-    CloudTrail frequently replaces large or sensitive parameters with a
-    marker; in that case (or when the value is not valid JSON) None is
-    returned and the exporter falls back to Describe. View content arrives
-    as an object, flow/module content as a JSON string.
+    CloudTrail fields are untrusted input that end up in S3 and in commit
+    messages; anything that is not a non-empty string is dropped.
     """
-    req = detail.get("requestParameters") or {}
-    if not isinstance(req, dict):
+    if not isinstance(value, str) or not value.strip():
         return None
-    content = req.get("content") or req.get("Content")
-    if content is None:
-        return None
-    if isinstance(content, str):
-        if _REDACTED_MARKER in content:
-            logger.info("CloudTrail redacted the content parameter; Describe will be used")
-            return None
+    return value.strip()[:_MAX_AUDIT_CHARS]
+
+
+def _event_audit(event: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """``changed_by`` / ``source_event_time`` / ``source_event_id`` of a CloudTrail event.
+
+    ``changed_by`` is the caller's ``userIdentity.arn`` (for a console user an
+    ``assumed-role/<role>/<session>`` ARN naming the person). The CloudTrail
+    ``eventID`` / ``eventTime`` are preferred over the EventBridge envelope's
+    ``id`` / ``time`` because CloudTrail event history can be searched by them.
+    """
+    detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+    identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
+    return {
+        "changed_by": _audit_text(identity.get("arn")),
+        "source_event_time": _audit_text(detail.get("eventTime")) or _audit_text(event.get("time")),
+        "source_event_id": _audit_text(detail.get("eventID")) or _audit_text(event.get("id")),
+    }
+
+
+def _bulk_instance_id(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """``(instance_id, error)`` of a bulk_export request.
+
+    ``CONNECT_INSTANCE_ID`` is the exporter's own source instance; a payload
+    ``instance_id`` must match it when both are set, so an invoker cannot
+    export another instance into this environment's folders.
+    """
+    configured = os.environ.get("CONNECT_INSTANCE_ID", "").strip()
+    requested = event.get("instance_id")
+    if requested is not None and not (isinstance(requested, str) and _UUID_RE.fullmatch(requested.strip())):
+        return None, "instance_id must be a Connect instance ID (UUID)"
+    requested = requested.strip() if requested else None
+    if configured and requested and requested.lower() != configured.lower():
+        return None, "instance_id does not match CONNECT_INSTANCE_ID"
+    instance_id = requested or configured
+    if not instance_id:
+        return None, "instance_id is required (or set CONNECT_INSTANCE_ID on the exporter)"
+    return instance_id, None
+
+
+def _handle_bulk_export_request(event: Dict[str, Any], context: Optional[Any]) -> Dict[str, Any]:
+    """Direct invoke ``{"action": "bulk_export", ...}``: validate every field, then run the bulk export.
+
+    The payload is a trust boundary (anyone allowed to invoke the function can
+    send one): unknown resource types, a foreign instance or a malformed
+    continuation are rejected with 400 before anything is listed.
+    """
+    types = event.get("resource_types", list(PROMOTABLE_TYPES))
+    if not (isinstance(types, list) and types and all(t in _EXPORTABLE_TYPES for t in types)):
+        return _build_response(
+            400, {"success": False, "error": f"resource_types must be a non-empty list of {list(_EXPORTABLE_TYPES)}"}
+        )
+    types = list(dict.fromkeys(types))
+    instance_id, error = _bulk_instance_id(event)
+    if error:
+        return _build_response(400, {"success": False, "error": error})
+    trigger_name = event.get("trigger_name") or ""
+    if not isinstance(trigger_name, str) or len(trigger_name) > _MAX_AUDIT_CHARS:
+        return _build_response(400, {"success": False, "error": "trigger_name must be a string"})
+    continuation = None
+    if event.get("continuation") is not None:
         try:
-            return json.loads(content)
-        except ValueError:
-            logger.warning("CloudTrail content is not valid JSON; Describe will be used")
-            return None
-    return content if isinstance(content, dict) else None
+            continuation = bulk_exporter.parse_continuation(event["continuation"], types)
+        except ValueError as exc:
+            return _build_response(400, {"success": False, "error": f"invalid continuation: {exc}"})
+    logger.info(
+        "Bulk export of %s in %s (round %s)", types, instance_id, continuation["round"] if continuation else 1
+    )
+    run = bulk_exporter.run_bulk_export(
+        _get_boto3_clients()[0], instance_id, types, context, "BulkExport", trigger_name, continuation
+    )
+    return _build_response(200 if run["success"] and not run["incomplete"] else 207, run)
 
 
-def _extract_event_resource_name(detail: Dict[str, Any]) -> Optional[str]:
-    """Resource name when the request carries it (Create* calls do; Update* do not).
-
-    With both content and name in the event no Describe call is needed at
-    all (content path 1 in ``flow_exporter``).
-    """
-    req = detail.get("requestParameters") or {}
-    if not isinstance(req, dict):
-        return None
-    name = req.get("name") or req.get("Name")
-    return name.strip() if isinstance(name, str) and name.strip() else None
-
-
-def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
+def _handle_cloudtrail_event(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, Any]:
     """Export the resource named by a CloudTrail event, or run a bulk trigger.
 
-    The content/name triple is obtained once and reused: the name decides
+    The resource is described once and the result reused: the name decides
     whether this is a bulk trigger, and the same triple is handed to
     ``export_resource`` so no second Describe is made.
     """
@@ -200,20 +255,8 @@ def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
             400, {"success": False, "error": "Could not extract instance/resource ID", "event_name": event_name}
         )
     connect_client = _get_boto3_clients()[0]
-    event_content = _extract_event_content(detail)
-    event_resource_name = _extract_event_resource_name(detail)
-    request = detail.get("requestParameters") if isinstance(detail.get("requestParameters"), dict) else {}
     try:
-        resolved = _get_resource_content(
-            event_content,
-            event_resource_name,
-            event_name,
-            instance_id,
-            resource_id,
-            resource_type,
-            connect_client,
-            request,
-        )
+        resolved = _describe_resource_full(instance_id, resource_id, resource_type, connect_client)
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
             # Deleted between the event and our Describe - nothing to export.
@@ -221,16 +264,23 @@ def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
         raise
 
     name = resolved[1] or ""
-    bulk_summary = _maybe_dispatch_bulk_export(name, instance_id, event_name)
+    bulk_summary = _maybe_dispatch_bulk_export(name, instance_id, event_name, context)
     if bulk_summary is not None:
-        return _build_response(200 if bulk_summary["success"] else 207, bulk_summary)
+        finished = bulk_summary["success"] and not bulk_summary.get("incomplete")
+        return _build_response(200 if finished else 207, bulk_summary)
     if _is_export_excluded(name):
         # Defensive: a trigger-shaped name that dispatched nothing is still never exported.
         return _build_response(200, {"success": True, "skipped": True, "reason": "bulk trigger resource"})
 
     logger.info("Exporting %s %s (%s) from %s into %s/", resource_type, name, resource_id, event_name, folder)
     result = export_resource(
-        event_name, resource_type, instance_id, resource_id, connect_client=connect_client, resolved=resolved
+        event_name,
+        resource_type,
+        instance_id,
+        resource_id,
+        connect_client=connect_client,
+        resolved=resolved,
+        audit=_event_audit(event),
     )
     return _build_response(200, result)
 
@@ -238,9 +288,11 @@ def _handle_cloudtrail_event(event: Dict[str, Any]) -> Dict[str, Any]:
 def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, Any]:
     """Lambda entry point.
 
-    ``UnresolvedResourceError`` (strict mode) propagates on purpose so the
-    invocation fails loudly and lands in the async-invoke DLQ / alarms; it is
-    logged first with the offending reference so the DLQ message is actionable.
+    ``UnresolvedResourceError`` (strict mode) and ``GitPublishError``
+    (``GIT_PUBLISH_REQUIRED``, raised after the S3 write) propagate on purpose
+    so the invocation fails loudly: Lambda retries it asynchronously and then
+    hands it to the DLQ / alarms. Both are logged first with what failed so
+    the DLQ message is actionable.
     """
     request_id = getattr(context, "aws_request_id", None)
     missing = _validate_environment()
@@ -255,6 +307,11 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
                 "missing": missing,
             },
         )
+    if isinstance(event, dict) and "action" in event:
+        if event.get("action") != _BULK_ACTION:
+            logger.warning("Ignoring unsupported action: %s", str(event.get("action"))[:200])
+            return _build_response(400, {"success": False, "error": "Unsupported action"})
+        return _handle_bulk_export_request(event, context)
     detail = event.get("detail") if isinstance(event, dict) else None
     if not (
         isinstance(event, dict)
@@ -266,7 +323,7 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
         return _build_response(400, {"success": False, "error": "Unsupported event"})
     logger.info("Handling %s (request %s, event %s)", detail.get("eventName"), request_id, event.get("id"))
     try:
-        return _handle_cloudtrail_event(event)
+        return _handle_cloudtrail_event(event, context)
     except UnresolvedResourceError as exc:
         logger.error(
             "Export failed in strict mode: placeholder=%s resource=%s instance=%s: %s",
@@ -275,4 +332,7 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
             getattr(exc, "instance_id", None),
             exc,
         )
+        raise
+    except GitPublishError as exc:
+        logger.error("Export failed: %s (raised for an async retry; GIT_PUBLISH_REQUIRED=true)", exc)
         raise

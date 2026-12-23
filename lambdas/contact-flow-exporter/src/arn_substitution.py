@@ -31,6 +31,7 @@ in the *source* instance after import.
 Responsibilities:
   - substitute_all_arns                      : run every pass, return (content, counts)
   - extract_substituted_variables            : list placeholders with decoded keys
+  - template_references                      : decoded ``references`` block of a template (schema v2)
   - get_registry / resolvable_types          : registry introspection
   - substitute_<type>_arns                   : single-token registry passes (back-compat)
   - substitute_flow_module_ids               : bare module UUIDs in InvokeFlowModule
@@ -39,8 +40,6 @@ Responsibilities:
   - substitute_event_hook_references         : bare UUIDs under UpdateContactEventHooks
 """
 
-import base64
-import binascii
 import copy
 import json
 import logging
@@ -48,6 +47,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from connect_template import build_references, decode_key, encode_key, make_placeholder
 from resource_resolvers import UnresolvedResourceError
 from resource_types import ARN_REGISTRY
 
@@ -69,9 +69,6 @@ _PATTERN_PLACEHOLDERS = {
     "{instance_id}": r"(?:" + _UUID + r")",
 }
 
-#: Terraform / SSM-safe replacements for base64 characters.
-_B64_SAFE = (("=", "_eq_"), ("+", "_plus_"), ("/", "_slash_"))
-
 _FLOW_MODULE_ACTION = "InvokeFlowModule"
 _EVENT_HOOK_ACTION = "UpdateContactEventHooks"
 _VIEW_EVENT_HOOK_KEYS = frozenset({"DefaultAgentUI", "DisconnectAgentUI"})
@@ -86,27 +83,22 @@ _ALL_BARE_PASSES = frozenset({"modules", "hooks", "data_tables", "view_template"
 # Private helpers (12)
 # ==========================================================================
 def _encode(value: str) -> str:
-    """Base64-encode ``value`` using the Terraform/SSM-safe alphabet."""
-    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-    for raw, safe in _B64_SAFE:
-        encoded = encoded.replace(raw, safe)
-    return encoded
+    """Base64-encode ``value`` with the Terraform/SSM-safe alphabet (``connect_template.encode_key``).
+
+    The encoding is part of the exporter/importer/pipeline contract, so it is
+    defined once in ``connect_template``; this wrapper keeps the engine's names.
+    """
+    return encode_key(value)
 
 
 def _decode(encoded: str) -> Optional[str]:
-    """Inverse of :func:`_encode`; returns None on malformed input."""
-    text = encoded
-    for raw, safe in _B64_SAFE:
-        text = text.replace(safe, raw)
-    try:
-        return base64.b64decode(text.encode("ascii"), validate=True).decode("utf-8")
-    except (binascii.Error, ValueError, UnicodeDecodeError):
-        return None
+    """Inverse of :func:`_encode` (``connect_template.decode_key``); returns None on malformed input."""
+    return decode_key(encoded)
 
 
 def _make_placeholder(token: str, key: str) -> str:
-    """Build the ``${token_BASE64}`` placeholder for ``key``."""
-    return "${" + token + "_" + _encode(key) + "}"
+    """Build the ``${token_BASE64}`` placeholder for ``key`` (``connect_template.make_placeholder``)."""
+    return make_placeholder(token, key)
 
 
 def _build_pattern(token: str) -> "re.Pattern[str]":
@@ -362,7 +354,7 @@ def _metadata_pass(data: Any, ctx: Dict[str, Any]) -> None:
 
 
 # ==========================================================================
-# Public API (17)
+# Public API (18)
 # ==========================================================================
 def get_registry() -> List[Dict[str, Any]]:
     """Return a defensive copy of the registry (callers must not mutate it)."""
@@ -602,3 +594,16 @@ def extract_substituted_variables(content: Any) -> List[Dict[str, str]]:
         if key is not None:
             seen[placeholder] = {"placeholder": placeholder, "token": token, "key": key}
     return list(seen.values())
+
+
+def template_references(content: Any, module_settings: Any = None) -> Dict[str, Dict[str, Optional[str]]]:
+    """The decoded ``references`` block of a template: ``{placeholder: {"type", "name"}}``.
+
+    Covers every registry token, so a reviewer reads ``queue Sales`` in a Git
+    diff or an approval instead of base64. Module settings live outside
+    ``Content`` and are scanned too, because a module's interface can carry
+    placeholders of its own. The block is informational - readers ignore it.
+    """
+    tokens = [entry["token"] for entry in ARN_REGISTRY]
+    scanned = content if module_settings in (None, "") else [content, module_settings]
+    return build_references(scanned, tokens)

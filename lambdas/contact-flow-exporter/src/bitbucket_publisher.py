@@ -44,7 +44,8 @@ Environment variables:
   BITBUCKET_GIT_AUTHOR        : ``Name <email>`` for commits
   MIRROR_DELETIONS            : gate for delete_stale_from_bitbucket (default ``true``)
 
-Repository layout written by this module (consumed by the importer):
+Repository layout written by this module (consumed by the importer and the
+pipeline; every document is a template schema v2 - see ``_extract_flow_content``):
 
   contact-flows/<Name>.json         one wrapped document per contact flow
   contact-flow-modules/<Name>.json  one wrapped document per flow module
@@ -70,18 +71,21 @@ import shutil
 import ssl
 import tempfile
 import urllib.request
+import re
 import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse, urlunparse
 
+from arn_substitution import template_references
+from connect_template import FOLDERS, SCHEMA_VERSION, STATUS_PUBLISHED, git_file_name
+
 logger = logging.getLogger(__name__)
 
-_FOLDERS = {
-    "contact_flow": "contact-flows",
-    "contact_flow_module": "contact-flow-modules",
-    "view": "views",
-}
+#: Resource type -> repository folder (the shared contract in ``connect_template``).
+_FOLDERS: Dict[str, str] = dict(FOLDERS)
 _MANIFEST_PATH = "manifest.json"
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_TRAILER_CHARS = 512
 _DEFAULT_REPO_DIRNAME = "connect-export-repo"
 _DEFAULT_AUTHOR = "Connect Flow Exporter <connect-flow-exporter@noreply.local>"
 _BUNDLED_CA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs", "custom-ca-bundle.pem")
@@ -570,12 +574,15 @@ def _write_commit_push_with_reclone(url: str, mutate: Callable[[Any], List[str]]
 
 
 def _extract_flow_content(resource_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Build the wrapped Git document the importer consumes (the exporter/importer contract).
+    """Build the wrapped Git document (template schema v2, the exporter/importer/pipeline contract).
 
     ``type`` is the SPECIFIC ContactFlowType for flows - importing an
-    AGENT_HOLD flow as CONTACT_FLOW fails. Module ``module_settings`` and
-    ``external_invocation_configuration`` live OUTSIDE Content and are only
-    emitted for modules, and only when present.
+    AGENT_HOLD flow as CONTACT_FLOW fails. ``status`` is Connect's status of
+    the exported content (``SAVED`` = never published), which the importer
+    and the pipeline use to refuse drafts. ``references`` is the decoded list
+    of placeholders, taken from the payload or derived from its content.
+    Module ``module_settings`` and ``external_invocation_configuration`` live
+    OUTSIDE Content and are only emitted for modules, and only when present.
     """
     if resource_type == "contact_flow_module":
         flow_type = "CONTACT_FLOW_MODULE"
@@ -583,19 +590,80 @@ def _extract_flow_content(resource_type: str, payload: Dict[str, Any]) -> Dict[s
         flow_type = "VIEW"
     else:
         flow_type = payload.get("contact_flow_type") or payload.get("type") or "CONTACT_FLOW"
+    settings = payload.get("module_settings") if resource_type == "contact_flow_module" else None
+    references = payload.get("references")
+    if not isinstance(references, dict):
+        references = template_references(payload.get("content"), settings)
     wrapped: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
         "resource_name": payload.get("resource_name"),
         "resource_type": resource_type,
         "type": flow_type,
+        "status": payload.get("status") or STATUS_PUBLISHED,
         "description": payload.get("description") or "",
+        "references": references,
         "content": payload.get("content"),
     }
     if resource_type == "contact_flow_module":
-        if payload.get("module_settings") not in (None, ""):
-            wrapped["module_settings"] = payload["module_settings"]
+        if settings not in (None, ""):
+            wrapped["module_settings"] = settings
         if payload.get("external_invocation_configuration") not in (None, {}):
             wrapped["external_invocation_configuration"] = payload["external_invocation_configuration"]
     return wrapped
+
+
+def _is_mirror_deletable(path: str) -> bool:
+    """True only for ``<contact-flows|contact-flow-modules|views>/<file>.json`` - the files the exporter writes.
+
+    Humans commit release manifests (``releases/*.json``) and other files to
+    the same repository. Whatever a listing returns - a nested path, ``..``,
+    a hidden file, ``manifest.json`` - deletion mirroring can never reach
+    anything else. Shared by both publishers.
+    """
+    parts = path.split("/")
+    return (
+        len(parts) == 2
+        and parts[0] in _FOLDERS.values()
+        and parts[1].endswith(".json")
+        and not parts[1].startswith(".")
+        and parts[1] != _MANIFEST_PATH
+        and "\\" not in parts[1]
+    )
+
+
+def _trailer_value(value: Any) -> Optional[str]:
+    """``value`` made safe for a commit-message trailer, or None when empty.
+
+    The values come from the CloudTrail event (untrusted input): control
+    characters are removed so a value can never start a new trailer or
+    paragraph, and the length is capped.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = _CONTROL_CHARS.sub("", value).strip()
+    return cleaned[:_MAX_TRAILER_CHARS] or None
+
+
+def _export_commit_message(
+    resource_type: str, flow_name: str, payload: Dict[str, Any], env_name: str, instance_id: str
+) -> str:
+    """Commit message of a single-resource export: subject plus ``Changed-by`` / ``Event-id`` trailers.
+
+    The trailers put the human author and the CloudTrail event into ``git log``
+    (``git log --format='%(trailers:key=Changed-by)'``). Only the trailers the
+    payload carries are written - bulk exports have no author, so none.
+    Shared by both publishers so their history reads the same.
+    """
+    subject = f"export({resource_type}): {flow_name} [{env_name}/{instance_id}]"
+    trailers = [
+        f"{label}: {value}"
+        for label, value in (
+            ("Changed-by", _trailer_value(payload.get("changed_by"))),
+            ("Event-id", _trailer_value(payload.get("source_event_id"))),
+        )
+        if value
+    ]
+    return subject + ("\n\n" + "\n".join(trailers) if trailers else "")
 
 
 # ==========================================================================
@@ -630,7 +698,7 @@ def push_to_bitbucket(
         folder = _FOLDERS.get(resource_type)
         if folder is None:
             raise ValueError(f"Unsupported resource_type for Git: {resource_type}")
-        path = f"{folder}/{(flow_name or 'unnamed').strip().replace('/', '-').replace(' ', '_')}.json"
+        path = f"{folder}/{git_file_name(flow_name)}"
         document = _extract_flow_content(resource_type, payload)
 
         def stage(repo: Any) -> List[str]:
@@ -648,7 +716,7 @@ def push_to_bitbucket(
             ]
 
         url = _auth_url(*_ensure_credentials()) if _auth_url().startswith(("http://", "https://")) else _auth_url()
-        message = f"export({resource_type}): {flow_name} [{env_name}/{instance_id}]"
+        message = _export_commit_message(resource_type, flow_name, payload, env_name, instance_id)
         result = _write_commit_push_with_reclone(url, stage, message)
         result["path"] = path
         return result
@@ -700,8 +768,7 @@ def push_manifest_to_bitbucket(
         for item in exported_flows:
             rtype = item.get("resource_type", "contact_flow")
             entry = dict(item)
-            name = (item.get("resource_name") or "unnamed").strip().replace("/", "-").replace(" ", "_")
-            entry.setdefault("file", f"{_FOLDERS.get(rtype, rtype)}/{name}.json")
+            entry.setdefault("file", f"{_FOLDERS.get(rtype, rtype)}/{git_file_name(item.get('resource_name'))}")
             by_type.setdefault(rtype, []).append(entry)
 
         def stage(repo: Any) -> List[str]:
@@ -754,7 +821,8 @@ def delete_stale_from_bitbucket(
 
     Guards: gated by ``MIRROR_DELETIONS``; refuses an empty kept list (an empty
     listing is far more likely an API/permission failure than an empty
-    instance, and acting on it would wipe the folder); touches one folder only.
+    instance, and acting on it would wipe the folder); touches one folder only,
+    and only plain ``<folder>/<file>.json`` files in it (``_is_mirror_deletable``).
 
     ``kept_flow_names`` must include resources whose export *failed* in the
     same bulk run: a failure is not evidence the resource was deleted, and
@@ -776,7 +844,7 @@ def delete_stale_from_bitbucket(
             return {"success": False, "skipped": True, "deleted": [], "reason": "push_disabled"}
         if not _auth_url():
             return {"success": False, "skipped": True, "deleted": [], "reason": "not_configured"}
-        kept_files = {f"{name.strip().replace('/', '-').replace(' ', '_')}.json" for name in kept_flow_names}
+        kept_files = {git_file_name(name) for name in kept_flow_names}
         removed: List[str] = []
 
         def stage(repo: Any) -> List[str]:
@@ -784,8 +852,20 @@ def delete_stale_from_bitbucket(
 
             removed.clear()
             folder_path = os.path.join(repo.path, folder)
+            # A folder that is a symlink (or resolves elsewhere) could lead to files humans own.
+            if os.path.islink(folder_path) or os.path.realpath(folder_path) != os.path.join(
+                os.path.realpath(repo.path), folder
+            ):
+                logger.warning("Refusing to mirror deletions: %s is not a plain folder of the clone", folder)
+                return []
             existing = (
-                sorted(n for n in os.listdir(folder_path) if n.endswith(".json") and n != _MANIFEST_PATH)
+                sorted(
+                    n
+                    for n in os.listdir(folder_path)
+                    if _is_mirror_deletable(f"{folder}/{n}")
+                    and os.path.isfile(os.path.join(folder_path, n))
+                    and not os.path.islink(os.path.join(folder_path, n))
+                )
                 if os.path.isdir(folder_path)
                 else []
             )
