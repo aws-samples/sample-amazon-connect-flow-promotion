@@ -25,6 +25,7 @@ Environment variables:
   TARGET_ENV (required)            target environment name
   SOURCE_ENV                       source environment name (default dev01)
   S3_BUCKET                        export bucket (required for batch/API imports; no default)
+  LIST_MAX_OBJECTS                 objects one S3 listing may scan (default 100000)
   MAPPING_STORAGE                  connect_data_table (default) | parameter_store | dynamodb | s3
   CONNECT_DATA_TABLE_NAME          mapping Data Table (MAPPING_STORAGE=connect_data_table)
   MAPPING_TABLE_NAME               DynamoDB store (default connect-flow-mappings)
