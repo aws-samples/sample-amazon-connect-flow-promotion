@@ -43,8 +43,6 @@ Public interface:
   - write_flow_mapping                 : persist source flow ID -> target ARN
 """
 
-import base64
-import binascii
 import copy
 import json
 import logging
@@ -53,6 +51,7 @@ import re
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from connect_template import decode_key, encode_key
 from data_table_resolver import DataTableResolverMixin
 from mapping_storage import MappingStorageMixin
 from metadata_repair import MetadataRepairMixin
@@ -201,19 +200,12 @@ _PROMPT_META_KEYS = ("prompt", "promptName", "audioPrompt", "PromptId")
 # ==========================================================================
 def _b64_decode(encoded: str) -> Optional[str]:
     """Decode the exporter's Terraform/SSM-safe base64; None on failure (never raises)."""
-    if not isinstance(encoded, str) or not encoded:
-        return None
-    raw = encoded.replace("_eq_", "=").replace("_plus_", "+").replace("_slash_", "/")
-    try:
-        return base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        return None
+    return decode_key(encoded)
 
 
 def _b64_encode(value: str) -> str:
     """Encode ``value`` exactly as the exporter does (``=``/``+``/``/`` made safe)."""
-    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-    return encoded.replace("=", "_eq_").replace("+", "_plus_").replace("/", "_slash_")
+    return encode_key(value)
 
 
 def _env_flag(raw: Optional[str], default: bool) -> bool:
