@@ -27,8 +27,22 @@ locals {
   mapping_s3_prefix = "connect-flow-promotion/flow-mappings"
 
   destination_name_prefix = coalesce(var.destination_name_prefix, var.name_prefix)
-  # Accounts other than this one need a bucket-policy grant; same-account
-  # access is granted by the importer's own IAM policy alone.
+
+  # Exactly one importer role per destination environment. Accounts other than
+  # this one need a bucket-policy grant; same-account reads are granted by the
+  # importer's own IAM policy alone. Every listed role (any account) is
+  # denied writes in the bucket policy.
+  destination_importers = {
+    for env, account in var.destination_environments : env => {
+      account_id  = account
+      role_arn    = "arn:${local.partition}:iam::${account}:role/${local.destination_name_prefix}-${env}-flow-importer-role"
+      mapping_key = "${local.mapping_s3_prefix}/${env}.json"
+      sid         = replace(env, "/[^A-Za-z0-9]/", "")
+    }
+  }
+  cross_account_importers = { for env, d in local.destination_importers : env => d if d.account_id != local.account_id }
+
+  # Deprecated destination_account_ids: read-only grant to a role-name pattern.
   cross_account_ids = toset([for a in var.destination_account_ids : a if a != local.account_id])
 
   bitbucket_secret_name = (

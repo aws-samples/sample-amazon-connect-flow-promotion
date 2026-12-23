@@ -32,6 +32,11 @@ locals {
   ]
 
   phone_numbers_arn = "arn:${local.partition}:connect:${local.region}:${local.account_id}:phone-number/*"
+
+  exporter_function_name = "${var.name_prefix}-${var.source_env}-flow-exporter"
+  # Built from the name: module.exporter.function_arn here would make the
+  # function's own policy depend on the function (a dependency cycle).
+  exporter_function_arn = "arn:${local.partition}:lambda:${local.region}:${local.account_id}:function:${local.exporter_function_name}"
 }
 
 data "aws_iam_policy_document" "exporter" {
@@ -45,6 +50,51 @@ data "aws_iam_policy_document" "exporter" {
     sid       = "WriteExports"
     actions   = ["s3:PutObject"]
     resources = ["${aws_s3_bucket.exports.arn}/${var.export_prefix}/*"]
+  }
+
+  # Superseded-export archiving: list the resource's older exports, then copy
+  # each under <archive_root>/superseded/ and delete it. CopyObject copies the
+  # source tag-set by default, hence the two tagging actions.
+  dynamic "statement" {
+    for_each = var.archive_superseded_exports ? [1] : []
+    content {
+      sid       = "ListExports"
+      actions   = ["s3:ListBucket"]
+      resources = [aws_s3_bucket.exports.arn]
+      condition {
+        test     = "StringLike"
+        variable = "s3:prefix"
+        values   = ["${var.export_prefix}/*"]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.archive_superseded_exports ? [1] : []
+    content {
+      sid       = "MoveSupersededExports"
+      actions   = ["s3:GetObject", "s3:GetObjectTagging", "s3:DeleteObject"]
+      resources = ["${aws_s3_bucket.exports.arn}/${var.export_prefix}/*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.archive_superseded_exports ? [1] : []
+    content {
+      sid       = "ArchiveSupersededExports"
+      actions   = ["s3:PutObject", "s3:PutObjectTagging"]
+      resources = ["${aws_s3_bucket.exports.arn}/${var.archive_root}/superseded/*"]
+    }
+  }
+
+  # A bulk export close to its deadline hands the rest to a fresh async invocation of itself.
+  dynamic "statement" {
+    for_each = var.bulk_export_continuation ? [1] : []
+    content {
+      sid       = "ContinueBulkExport"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [local.exporter_function_arn]
+    }
   }
 
   # Commit exports to the CodeCommit repository (and prune deleted resources / write manifest.json).

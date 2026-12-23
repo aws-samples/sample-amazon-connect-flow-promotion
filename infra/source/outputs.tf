@@ -31,6 +31,16 @@ output "exporter_dlq_arn" {
   value       = module.exporter.dlq_arn
 }
 
+output "alarm_topic_arn" {
+  description = "SNS topic the exporter alarms notify (null when enable_alarms = false)."
+  value       = local.alarm_topic_arn
+}
+
+output "reconcile_rule_name" {
+  description = "EventBridge rule running the reconciliation bulk export (null when reconcile_schedule_expression is null)."
+  value       = local.reconcile_enabled ? aws_cloudwatch_event_rule.reconcile[0].name : null
+}
+
 output "bitbucket_secret_name" {
   description = "Secrets Manager secret to populate with the Bitbucket credentials (null when Git is disabled)."
   value       = var.bitbucket.enabled ? local.bitbucket_secret_name : null

@@ -43,8 +43,38 @@ variable "tags" {
 # ---------------------------------------------------------------------------
 # Sharing the export bucket with the destination stack
 # ---------------------------------------------------------------------------
+variable "destination_environments" {
+  description = <<-EOT
+    Destination stacks that read this bucket, as target_env => account ID. Each gets a
+    bucket-policy grant for exactly its importer role '<destination_name_prefix>-<env>-flow-importer-role':
+    read-only on the export prefix, plus read/write on its own mapping document
+    'connect-flow-promotion/flow-mappings/<env>.json'. The bucket policy also denies those roles
+    any write or delete under the export prefix and archive root, in any account, so a
+    lower environment can never change what a higher one imports. Same-account entries get
+    only that deny (their own IAM policy grants the reads).
+  EOT
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for env, a in var.destination_environments : can(regex("^[0-9]{12}$", a))])
+    error_message = "destination_environments values must be 12-digit account IDs."
+  }
+
+  validation {
+    condition     = alltrue([for env in keys(var.destination_environments) : can(regex("^[A-Za-z0-9][A-Za-z0-9_-]*$", env))])
+    error_message = "destination_environments keys are target_env names: letters, digits, '-' and '_'."
+  }
+
+  validation {
+    # Statement IDs are derived from the env names with '-' and '_' removed.
+    condition     = length(distinct([for env in keys(var.destination_environments) : replace(env, "/[^A-Za-z0-9]/", "")])) == length(var.destination_environments)
+    error_message = "destination_environments keys must stay distinct with '-' and '_' removed."
+  }
+}
+
 variable "destination_account_ids" {
-  description = "Account IDs whose importer role may read/archive exports in the bucket (bucket policy). Needed only when the destination stack is in ANOTHER account; the current account is ignored."
+  description = "DEPRECATED: use destination_environments. Accounts whose importer roles matching '<destination_name_prefix>-*-flow-importer-role' may list and read the export prefix (read-only; no archive or mapping writes). Only other accounts get a grant; the current account is ignored."
   type        = list(string)
   default     = []
 
@@ -126,9 +156,14 @@ variable "export_prefix" {
 }
 
 variable "archive_root" {
-  description = "Prefix the importer moves processed objects under. Must equal the destination stack's archive_root."
+  description = "Exporter ARCHIVE_ROOT: older exports of a resource move under '<archive_root>/superseded/'. Must equal the destination stack's archive_root (the importer never imports anything under it)."
   type        = string
   default     = "archive"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$", var.archive_root))
+    error_message = "archive_root must be a key prefix without leading or trailing '/' (letters, digits, '.', '_', '-', '/')."
+  }
 }
 
 variable "archive_expiration_days" {
@@ -144,7 +179,7 @@ variable "noncurrent_version_expiration_days" {
 }
 
 variable "kms_key_arn" {
-  description = "Optional customer-managed KMS key for logs, SQS and secrets. Null = AWS-managed keys. (S3 uses SSE-S3: the Lambdas request AES256 explicitly.)"
+  description = "Optional customer-managed KMS key for logs, SQS, secrets and the alarm topic. Null = AWS-managed keys, plus a stack-created key for the alarm topic. When set, its key policy must let cloudwatch.amazonaws.com use kms:Decrypt and kms:GenerateDataKey* or alarm notifications are dropped. (S3 uses SSE-S3: the Lambdas request AES256 explicitly.)"
   type        = string
   default     = null
 }
@@ -250,6 +285,46 @@ variable "mirror_deletions" {
   default     = true
 }
 
+variable "archive_superseded_exports" {
+  description = "Exporter ARCHIVE_SUPERSEDED_EXPORTS: after each export, move OLDER exports of the same resource under '<archive_root>/superseded/'. false also drops the exporter's list, read, delete and archive-write S3 permissions."
+  type        = bool
+  default     = true
+}
+
+variable "git_publish_required" {
+  description = "Exporter GIT_PUBLISH_REQUIRED: a configured Git publisher that fails fails the invocation (after the S3 write), so Lambda retries it and the DLQ keeps it."
+  type        = bool
+  default     = true
+}
+
+variable "bulk_export_continuation" {
+  description = "Exporter BULK_EXPORT_CONTINUATION: a bulk export that nears the Lambda timeout re-invokes the exporter asynchronously to finish. true grants the exporter lambda:InvokeFunction on itself."
+  type        = bool
+  default     = true
+}
+
+variable "metrics_namespace" {
+  description = "CloudWatch namespace of the exporter's EMF metrics (METRICS_NAMESPACE) and of the metric alarms."
+  type        = string
+  default     = "ConnectFlowPromotion"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._/#:-]{1,255}$", var.metrics_namespace)) && !startswith(var.metrics_namespace, "AWS/")
+    error_message = "metrics_namespace must be 1-255 characters of letters, digits and . _ / # : - and must not start with 'AWS/'."
+  }
+}
+
+variable "reconcile_schedule_expression" {
+  description = "EventBridge schedule for a reconciliation bulk export of modules, views and flows (repairs S3 and Git after missed or failed change events). Null = no schedule."
+  type        = string
+  default     = "rate(1 day)"
+
+  validation {
+    condition     = var.reconcile_schedule_expression == null || can(regex("^(rate|cron)\\(.+\\)$", coalesce(var.reconcile_schedule_expression, "rate(1 day)")))
+    error_message = "reconcile_schedule_expression must be a rate(...) or cron(...) expression, or null."
+  }
+}
+
 variable "bulk_trigger_names" {
   description = "Flow names that trigger a bulk export of flows / modules / views."
   type = object({
@@ -329,4 +404,35 @@ variable "repo_branch" {
   description = "Branch the exporter commits to."
   type        = string
   default     = "main"
+}
+
+# ---------------------------------------------------------------------------
+# Alarms
+# ---------------------------------------------------------------------------
+variable "enable_alarms" {
+  description = "Create CloudWatch alarms for the exporter: Lambda errors, DLQ messages and the EMF metrics ExportFailures, GitPublishFailures and BulkExportIncomplete."
+  type        = bool
+  default     = true
+}
+
+variable "alarm_topic_arn" {
+  description = "Existing SNS topic the alarms notify (it must allow cloudwatch.amazonaws.com to publish). Null = create '<name_prefix>-<source_env>-alarms'."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.alarm_topic_arn == null || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", coalesce(var.alarm_topic_arn, "-")))
+    error_message = "alarm_topic_arn must be an SNS topic ARN."
+  }
+}
+
+variable "alarm_emails" {
+  description = "Email addresses subscribed to the created alarm topic (each must confirm the subscription). Not allowed with alarm_topic_arn."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for e in var.alarm_emails : can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", e))])
+    error_message = "alarm_emails must be email addresses."
+  }
 }
