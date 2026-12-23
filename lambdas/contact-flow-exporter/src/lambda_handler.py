@@ -24,11 +24,19 @@ Delegates to: event_router (routing, IDs, bulk triggers, deletion mirroring),
 flow_exporter (Describe, substitution, S3, Git), bulk_exporter (via
 event_router), bitbucket_publisher / codecommit_publisher (Git).
 
+Every invocation prints exactly one EMF line (``emf_metrics``, dimension
+``Function``) with ``ResourcesExported``, ``ExportFailures``,
+``GitPublishFailures`` and ``BulkExportIncomplete`` - also when the export
+raises, and never in a way that can fail the export. The source stack alarms
+on the last three.
+
 Environment variables:
   S3_BUCKET (required), INFRA_ENV (required), S3_PREFIX, AWS_REGION, CONNECT_INSTANCE_ID,
   ENABLE_ARN_SUBSTITUTION, STRICT_ARN_SUBSTITUTION, MIRROR_DELETIONS,
   BULK_EXPORT_TRIGGER_NAME, MODULE_BULK_EXPORT_TRIGGER_NAME,
   VIEW_BULK_EXPORT_TRIGGER_NAME, HTTPS_PROXY, HTTP_PROXY, NO_PROXY, LOG_LEVEL,
+  METRICS_NAMESPACE (EMF namespace, default ``ConnectFlowPromotion``),
+  AWS_LAMBDA_FUNCTION_NAME (set by Lambda; the metrics' ``Function`` dimension),
   BITBUCKET_* (see bitbucket_publisher.py)
   CODECOMMIT_* (see codecommit_publisher.py): CODECOMMIT_REPOSITORY, CODECOMMIT_BRANCH, CODECOMMIT_PUSH_ENABLED
 
@@ -41,6 +49,10 @@ Responsibilities:
   - _bulk_instance_id             : instance of a bulk_export request (payload vs CONNECT_INSTANCE_ID)
   - _handle_bulk_export_request   : validate and run a direct-invoke bulk export
   - _handle_cloudtrail_event      : CloudTrail event -> bulk or single export
+  - _route                        : validate the invocation and dispatch it
+  - _count                        : non-negative int of a summary counter
+  - _invocation_metrics           : the invocation's metric counts from its body or exception
+  - _emit_invocation_metrics      : print the one EMF line; never raises
   - handler                       : Lambda entry point
 """
 
@@ -99,6 +111,7 @@ _setup_proxy_environment()
 from botocore.exceptions import ClientError  # noqa: E402
 
 import bulk_exporter  # noqa: E402
+import emf_metrics  # noqa: E402
 from connect_api_client import _get_boto3_clients  # noqa: E402
 from connect_template import PROMOTABLE_TYPES  # noqa: E402
 from event_router import (  # noqa: E402
@@ -118,6 +131,8 @@ _REQUIRED_ENV = ("S3_BUCKET", "INFRA_ENV")
 _EXPORTABLE_TYPES = ("contact_flow", "contact_flow_module", "view")
 _MAX_AUDIT_CHARS = 1024
 _BULK_ACTION = "bulk_export"
+#: The exporter's EMF metrics (keep in sync with ``emf_metrics`` and the source stack's alarms).
+_METRIC_NAMES = ("ResourcesExported", "ExportFailures", "GitPublishFailures", "BulkExportIncomplete")
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
@@ -223,12 +238,16 @@ def _handle_bulk_export_request(event: Dict[str, Any], context: Optional[Any]) -
     return _build_response(200 if run["success"] and not run["incomplete"] else 207, run)
 
 
-def _handle_cloudtrail_event(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, Any]:
+def _handle_cloudtrail_event(
+    event: Dict[str, Any], context: Optional[Any] = None, invocation: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     """Export the resource named by a CloudTrail event, or run a bulk trigger.
 
     The resource is described once and the result reused: the name decides
     whether this is a bulk trigger, and the same triple is handed to
-    ``export_resource`` so no second Describe is made.
+    ``export_resource`` so no second Describe is made. ``invocation["bulk"]``
+    is set before a bulk run starts so the handler's metrics can tell a bulk
+    run that raised from a single export that raised.
     """
     detail = event.get("detail") or {}
     event_name = detail.get("eventName", "")
@@ -264,6 +283,8 @@ def _handle_cloudtrail_event(event: Dict[str, Any], context: Optional[Any] = Non
         raise
 
     name = resolved[1] or ""
+    if invocation is not None and _is_export_excluded(name):
+        invocation["bulk"] = True  # exactly the names _maybe_dispatch_bulk_export runs a bulk export for
     bulk_summary = _maybe_dispatch_bulk_export(name, instance_id, event_name, context)
     if bulk_summary is not None:
         finished = bulk_summary["success"] and not bulk_summary.get("incomplete")
@@ -285,8 +306,8 @@ def _handle_cloudtrail_event(event: Dict[str, Any], context: Optional[Any] = Non
     return _build_response(200, result)
 
 
-def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, Any]:
-    """Lambda entry point.
+def _route(event: Dict[str, Any], context: Optional[Any], invocation: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate the environment and the event, then run the bulk or single export it asks for.
 
     ``UnresolvedResourceError`` (strict mode) and ``GitPublishError``
     (``GIT_PUBLISH_REQUIRED``, raised after the S3 write) propagate on purpose
@@ -311,6 +332,7 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
         if event.get("action") != _BULK_ACTION:
             logger.warning("Ignoring unsupported action: %s", str(event.get("action"))[:200])
             return _build_response(400, {"success": False, "error": "Unsupported action"})
+        invocation["bulk"] = True
         return _handle_bulk_export_request(event, context)
     detail = event.get("detail") if isinstance(event, dict) else None
     if not (
@@ -323,7 +345,7 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
         return _build_response(400, {"success": False, "error": "Unsupported event"})
     logger.info("Handling %s (request %s, event %s)", detail.get("eventName"), request_id, event.get("id"))
     try:
-        return _handle_cloudtrail_event(event, context)
+        return _handle_cloudtrail_event(event, context, invocation)
     except UnresolvedResourceError as exc:
         logger.error(
             "Export failed in strict mode: placeholder=%s resource=%s instance=%s: %s",
@@ -336,3 +358,80 @@ def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, A
     except GitPublishError as exc:
         logger.error("Export failed: %s (raised for an async retry; GIT_PUBLISH_REQUIRED=true)", exc)
         raise
+
+
+def _count(value: Any) -> int:
+    """Non-negative int of a summary counter; anything that is not a number counts 0."""
+    try:
+        return max(int(value or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _invocation_metrics(body: Any, error: Optional[BaseException], bulk: bool) -> Dict[str, int]:
+    """The invocation's metric counts, from its response body or from the exception it raises.
+
+    * ``ResourcesExported`` - resources whose S3 object was written in this
+      invocation, including those whose Git publish failed afterwards (S3 is
+      the system of record);
+    * ``ExportFailures`` - resources that were NOT written: bulk per-item
+      failures other than Git, or a single export that raised before its S3
+      write (strict mode, Describe or S3 errors). A raised ``GitPublishError``
+      is counted under ``GitPublishFailures`` instead, as in a bulk run;
+    * ``GitPublishFailures`` - configured publishers that failed (per
+      resource, manifest and deletion mirroring), CAPTCHA lockouts included;
+    * ``BulkExportIncomplete`` - 1 when a bulk run ended before the end of its
+      inventory and NO continuation was scheduled (disabled, invoke failed,
+      round limit, or the run raised), and when a ``bulk_export`` request was
+      rejected (a reconciliation schedule without a usable instance would
+      otherwise fail every day with nothing but a 400 in the logs). A run
+      that handed over to its continuation is normal on large instances and
+      counts 0, so the alarm only fires when the inventory will not be
+      fully exported.
+    """
+    metrics = dict.fromkeys(_METRIC_NAMES, 0)
+    if isinstance(error, GitPublishError):
+        metrics.update(ResourcesExported=1, GitPublishFailures=_count(error.failures))
+    elif error is not None:
+        metrics["BulkExportIncomplete" if bulk else "ExportFailures"] = 1
+    elif bulk and not (isinstance(body, dict) and body.get("bulk")):
+        metrics["BulkExportIncomplete"] = 1  # a bulk request that never ran
+    elif isinstance(body, dict) and body.get("bulk"):
+        continuation = body.get("continuation") if isinstance(body.get("continuation"), dict) else {}
+        metrics.update(
+            ResourcesExported=_count(body.get("s3_written")),
+            ExportFailures=_count(body.get("export_failures")),
+            GitPublishFailures=_count(body.get("git_publish_failures")),
+            BulkExportIncomplete=int(bool(body.get("incomplete")) and not continuation.get("sent")),
+        )
+    elif isinstance(body, dict) and body.get("success") and body.get("s3_key"):
+        metrics.update(ResourcesExported=1, GitPublishFailures=_count(body.get("git_publish_failures")))
+    return metrics
+
+
+def _emit_invocation_metrics(response: Any, error: Optional[BaseException], bulk: bool) -> None:
+    """Print the invocation's one EMF line; never raises - metrics must not fail (or mask) an export."""
+    try:
+        body = response.get("body") if isinstance(response, dict) else None
+        emf_metrics.emit(_invocation_metrics(body, error, bulk))
+    except Exception as exc:  # noqa: BLE001 - metrics are diagnostics
+        logger.warning("Could not emit the export metrics: %s", exc)
+
+
+def handler(event: Dict[str, Any], context: Optional[Any] = None) -> Dict[str, Any]:
+    """Lambda entry point: ``_route`` the invocation, then emit its metrics whatever the outcome.
+
+    The metrics are emitted before an exception propagates, so a failed
+    export is counted even though Lambda only sees the error.
+    """
+    invocation: Dict[str, Any] = {"bulk": False}
+    response: Optional[Dict[str, Any]] = None
+    error: Optional[BaseException] = None
+    try:
+        response = _route(event, context, invocation)
+        return response
+    except Exception as exc:
+        error = exc
+        raise
+    finally:
+        _emit_invocation_metrics(response, error, invocation["bulk"])

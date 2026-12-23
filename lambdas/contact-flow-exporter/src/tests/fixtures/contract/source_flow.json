@@ -1,0 +1,37 @@
+{
+  "ContactFlow": {
+    "Arn": "arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/contact-flow/0c7d2e4f-8a1b-4c3d-9e5f-6a7b8c9d0e11",
+    "Id": "0c7d2e4f-8a1b-4c3d-9e5f-6a7b8c9d0e11",
+    "Name": "Main IVR",
+    "Type": "CONTACT_FLOW",
+    "State": "ACTIVE",
+    "Status": "PUBLISHED",
+    "Description": "Main inbound IVR: greeting, customer lookup, authentication, hours check and queue routing",
+    "Content": "{\"Version\":\"2019-10-30\",\"StartAction\":\"set-logging\",\"Metadata\":{\"entryPointPosition\":{\"x\":40,\"y\":40},\"ActionMetadata\":{\"set-logging\":{\"position\":{\"x\":160,\"y\":40}},\"play-welcome\":{\"position\":{\"x\":400,\"y\":40},\"parameters\":{\"PromptId\":{\"displayName\":\"Welcome Message\"}},\"promptName\":\"Welcome Message\"},\"customer-lookup\":{\"position\":{\"x\":640,\"y\":40},\"parameters\":{\"LambdaFunctionARN\":{\"displayName\":\"dev01-customer-lookup\"}},\"dynamicMetadata\":{}},\"authenticate\":{\"position\":{\"x\":880,\"y\":40},\"parameters\":{\"FlowModuleId\":{\"id\":\"4ab16c8d-ce5f-4a7b-9c9d-0e1f2a3b4c55\",\"displayName\":\"Authenticate Caller\"}},\"contactFlowModuleName\":\"Authenticate Caller\"},\"check-hours\":{\"position\":{\"x\":1120,\"y\":40},\"Hours\":{\"id\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/operating-hours/6cd38eaf-e07b-4c9d-9e1f-2a3b4c5d6e77\",\"text\":\"Business Hours\"}},\"set-queue\":{\"position\":{\"x\":1360,\"y\":40},\"parameters\":{\"QueueId\":{\"displayName\":\"Sales\"}},\"queue\":{\"id\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/queue/2e9f4a6b-ac3d-4e5f-9a7b-8c9d0e1f2a33\",\"text\":\"Sales\"}},\"show-details\":{\"position\":{\"x\":1600,\"y\":40},\"parameters\":{\"ViewResource\":{\"Id\":{\"displayName\":\"Customer Details\"}}},\"viewName\":\"Customer Details\"},\"to-queue\":{\"position\":{\"x\":1840,\"y\":40}},\"after-hours\":{\"position\":{\"x\":1360,\"y\":280},\"ContactFlow\":{\"id\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/contact-flow/1d8e3f5a-9b2c-4d4e-8f6a-7b8c9d0e1f22\",\"text\":\"After Hours\"}},\"disconnect\":{\"position\":{\"x\":2080,\"y\":280}}},\"Annotations\":[],\"name\":\"Main IVR\",\"description\":\"Main inbound IVR: greeting, customer lookup, authentication, hours check and queue routing\",\"type\":\"contactFlow\",\"status\":\"PUBLISHED\",\"hash\":{}},\"Actions\":[{\"Identifier\":\"set-logging\",\"Type\":\"UpdateFlowLoggingBehavior\",\"Parameters\":{\"FlowLoggingBehavior\":\"Enabled\"},\"Transitions\":{\"NextAction\":\"play-welcome\"}},{\"Identifier\":\"play-welcome\",\"Type\":\"MessageParticipant\",\"Parameters\":{\"PromptId\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/prompt/3fa05b7c-bd4e-4f6a-8b8c-9d0e1f2a3b44\"},\"Transitions\":{\"NextAction\":\"customer-lookup\",\"Errors\":[{\"NextAction\":\"customer-lookup\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"customer-lookup\",\"Type\":\"InvokeLambdaFunction\",\"Parameters\":{\"LambdaFunctionARN\":\"arn:aws:lambda:us-east-1:111122223333:function:dev01-customer-lookup\",\"InvocationTimeLimitSeconds\":\"3\",\"ResponseValidation\":{\"ResponseType\":\"STRING_MAP\"}},\"Transitions\":{\"NextAction\":\"authenticate\",\"Errors\":[{\"NextAction\":\"authenticate\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"authenticate\",\"Type\":\"InvokeFlowModule\",\"Parameters\":{\"FlowModuleId\":\"4ab16c8d-ce5f-4a7b-9c9d-0e1f2a3b4c55\"},\"Transitions\":{\"NextAction\":\"check-hours\",\"Errors\":[{\"NextAction\":\"disconnect\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"check-hours\",\"Type\":\"CheckHoursOfOperation\",\"Parameters\":{\"HoursOfOperationId\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/operating-hours/6cd38eaf-e07b-4c9d-9e1f-2a3b4c5d6e77\"},\"Transitions\":{\"NextAction\":\"after-hours\",\"Conditions\":[{\"NextAction\":\"set-queue\",\"Condition\":{\"Operator\":\"Equals\",\"Operands\":[\"True\"]}},{\"NextAction\":\"after-hours\",\"Condition\":{\"Operator\":\"Equals\",\"Operands\":[\"False\"]}}],\"Errors\":[{\"NextAction\":\"after-hours\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"set-queue\",\"Type\":\"UpdateContactTargetQueue\",\"Parameters\":{\"QueueId\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/queue/2e9f4a6b-ac3d-4e5f-9a7b-8c9d0e1f2a33\"},\"Transitions\":{\"NextAction\":\"show-details\",\"Errors\":[{\"NextAction\":\"disconnect\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"show-details\",\"Type\":\"ShowView\",\"Parameters\":{\"ViewResource\":{\"Id\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/view/5bc27d9e-df6a-4b8c-8d0e-1f2a3b4c5d66:$LATEST\"},\"InvocationTimeLimitSeconds\":\"300\",\"ViewData\":{\"Heading\":\"Confirm your details\",\"CustomerName\":\"$.External.customerName\"}},\"Transitions\":{\"NextAction\":\"to-queue\",\"Errors\":[{\"NextAction\":\"to-queue\",\"ErrorType\":\"NoMatchingCondition\"},{\"NextAction\":\"to-queue\",\"ErrorType\":\"TimeLimitExceeded\"},{\"NextAction\":\"to-queue\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"to-queue\",\"Type\":\"TransferContactToQueue\",\"Parameters\":{},\"Transitions\":{\"NextAction\":\"disconnect\",\"Errors\":[{\"NextAction\":\"disconnect\",\"ErrorType\":\"QueueAtCapacity\"},{\"NextAction\":\"disconnect\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"after-hours\",\"Type\":\"TransferToFlow\",\"Parameters\":{\"ContactFlowId\":\"arn:aws:connect:us-east-1:111122223333:instance/5e1f3a9c-2b7d-4c8e-9f10-3a6b2c4d8e01/contact-flow/1d8e3f5a-9b2c-4d4e-8f6a-7b8c9d0e1f22\"},\"Transitions\":{\"NextAction\":\"disconnect\",\"Errors\":[{\"NextAction\":\"disconnect\",\"ErrorType\":\"NoMatchingError\"}]}},{\"Identifier\":\"disconnect\",\"Type\":\"DisconnectParticipant\",\"Parameters\":{},\"Transitions\":{}}]}",
+    "Tags": {},
+    "FlowContentSha256": "7f24a5aaf558cb47f039cd2a2be8f51ce215d56b6609c31d8db96212eb3512b5",
+    "LastModifiedTime": "2026-03-02T09:15:27.512000+00:00",
+    "LastModifiedRegion": "us-east-1"
+  },
+  "source_names": {
+    "contact_flow": {
+      "0c7d2e4f-8a1b-4c3d-9e5f-6a7b8c9d0e11": "Main IVR",
+      "1d8e3f5a-9b2c-4d4e-8f6a-7b8c9d0e1f22": "After Hours"
+    },
+    "contact_flow_module": {
+      "4ab16c8d-ce5f-4a7b-9c9d-0e1f2a3b4c55": "Authenticate Caller"
+    },
+    "hours_of_operation": {
+      "6cd38eaf-e07b-4c9d-9e1f-2a3b4c5d6e77": "Business Hours"
+    },
+    "prompt": {
+      "3fa05b7c-bd4e-4f6a-8b8c-9d0e1f2a3b44": "Welcome Message"
+    },
+    "queue": {
+      "2e9f4a6b-ac3d-4e5f-9a7b-8c9d0e1f2a33": "Sales"
+    },
+    "view": {
+      "5bc27d9e-df6a-4b8c-8d0e-1f2a3b4c5d66": "Customer Details"
+    }
+  }
+}
