@@ -46,7 +46,11 @@ variable "repository_name" {
 }
 
 variable "repository_branch" {
-  description = "Branch the pipelines read."
+  description = <<-EOT
+    Branch the pipelines read. An execution takes the branch HEAD unless it is pinned to a commit,
+    which is how the exact commit another environment got is promoted:
+      aws codepipeline start-pipeline-execution --name <pipeline> --source-revisions actionName=Source,revisionType=COMMIT_ID,revisionValue=<sha> --variables name=RELEASE,value=<release>
+  EOT
   type        = string
   default     = "main"
 }
@@ -56,22 +60,51 @@ variable "environments" {
     Target environments, keyed by target_env (e.g. "test01", "staging", "prod").
     Everything but account_id and region has a default derived from name_prefix, so the
     destination stack's `promotion_settings` output maps straight onto an entry.
+
+    promote_after             another key of this map: every template promoted here must first have
+                              been promoted, identical (SHA-256 of the Git document), to that
+                              environment (the promotions table records it). Pin the execution to the
+                              commit that environment got: start-pipeline-execution --source-revisions
+                              actionName=Source,revisionType=COMMIT_ID,revisionValue=<sha>
+    require_distinct_approver the approver must not be the principal that started the execution
+                              (needs require_approval)
+    allow_unpublished         allow templates whose status is SAVED (drafts never published in the
+                              source); the importer must also set IMPORT_UNPUBLISHED
   EOT
   type = map(object({
-    account_id        = string
-    region            = string
-    name_prefix       = optional(string) # destination stack's name_prefix, if different
-    import_bucket     = optional(string) # default <prefix>-imports-<account>-<region>
-    importer_function = optional(string) # default <prefix>-<env>-flow-importer
-    promotion_role    = optional(string) # default arn:<partition>:iam::<account>:role/<prefix>-<env>-promotion
-    export_prefix     = optional(string, "connect-exports")
-    require_approval  = optional(bool, true) # manual approval before anything is delivered
+    account_id                = string
+    region                    = string
+    name_prefix               = optional(string) # destination stack's name_prefix, if different
+    import_bucket             = optional(string) # default <prefix>-imports-<account>-<region>
+    importer_function         = optional(string) # default <prefix>-<env>-flow-importer
+    promotion_role            = optional(string) # default arn:<partition>:iam::<account>:role/<prefix>-<env>-promotion
+    export_prefix             = optional(string, "connect-exports")
+    require_approval          = optional(bool, true) # manual approval before anything is delivered
+    require_distinct_approver = optional(bool, false)
+    promote_after             = optional(string)
+    allow_unpublished         = optional(bool, false)
   }))
 
   validation {
     condition     = alltrue([for k, e in var.environments : can(regex("^[0-9]{12}$", e.account_id))])
     error_message = "Each environment needs a 12-digit account_id."
   }
+
+  validation {
+    condition     = alltrue([for k, e in var.environments : e.promote_after == null || (contains(keys(var.environments), coalesce(e.promote_after, "-")) && e.promote_after != k)])
+    error_message = "promote_after must name another environment of this map."
+  }
+
+  validation {
+    condition     = alltrue([for k, e in var.environments : e.require_approval || !e.require_distinct_approver])
+    error_message = "require_distinct_approver needs require_approval = true."
+  }
+}
+
+variable "deletion_protection" {
+  description = "Deletion protection on the promotions table (the record the promote_after order gates read)."
+  type        = bool
+  default     = true
 }
 
 variable "approval_notification_topic_arn" {
@@ -105,7 +138,7 @@ variable "permissions_boundary_arn" {
 }
 
 variable "kms_key_arn" {
-  description = "Existing customer-managed KMS key for the build logs, the CodeBuild project and the artifact store/bucket. Null = use the key this stack creates (create_kms_key)."
+  description = "Existing customer-managed KMS key for the build logs, the CodeBuild project, the artifact store/bucket and the promotions table. Null = use the key this stack creates (create_kms_key)."
   type        = string
   default     = null
 }
