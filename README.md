@@ -415,6 +415,11 @@ cd ../../infra/scripts && python -m pytest -q test_promote.py
 # Terraform: validate and offline tests with a mocked provider (no credentials)
 for s in source destination pipeline; do (cd infra/$s && terraform init -backend=false && terraform validate && terraform test); done
 
+# The importer suite includes the cross-component contract test (src/tests/test_contract.py): the
+# exporter's golden Git document is promoted with the real promote.py plan and apply functions
+# into the importer handler. After a deliberate template change, regenerate the golden document:
+#   cd lambdas/contact-flow-exporter && UPDATE_CONTRACT_FIXTURES=1 python -m pytest -q src/tests/test_contract_fixture.py
+
 # Static analysis and dependency audit
 pip install bandit==1.9.4 checkov==3.4.5 pip-audit==2.10.1   # tested versions; review and update the pins periodically
 bandit -r . --ini .bandit
@@ -422,6 +427,11 @@ checkov -d infra --framework terraform --quiet
 (cd lambdas/contact-flow-exporter && pip-audit -r requirements-dev.txt)
 (cd lambdas/contact-flow-importer && pip-audit -r requirements-dev.txt)
 ```
+
+The GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of the
+above on every pull request with Python 3.12 (the Lambda runtime), builds both Lambda ZIPs and checks
+their contents, and runs `terraform init -lockfile=readonly`, so a change that needs a different
+provider build must update the lock file. It uses no AWS credentials.
 
 End-to-end: [`examples/complex-flow`](examples/complex-flow) builds one flow with 35 blocks that
 references a module, a Lambda function, four typed flows (event hooks), hours of operation, a

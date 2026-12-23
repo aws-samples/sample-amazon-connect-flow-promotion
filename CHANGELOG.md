@@ -52,10 +52,21 @@ Promotion hardening. Upgrading a deployment of the initial release? Read
   `promotions_table` and `approver_policy_arns`.
 - Shared module `lambdas/shared` (`connect_template.py`, `emf_metrics.py`) with its own tests,
   packaged into both Lambdas and embedded in the pipeline's buildspec.
+- GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml): Python 3.12 tests,
+  Lambda package checks, Terraform fmt / validate / test per stack, Bandit, Checkov and pip-audit.
+- Cross-component contract test: the exporter's golden Git document
+  (`lambdas/contact-flow-exporter/src/tests/fixtures/contract/`) is promoted with the real
+  `promote.py` into the importer handler (`lambdas/contact-flow-importer/src/tests/test_contract.py`).
+- Direct tests for the importer's stub builder, dependency graph, Connect client, overrides and
+  run safety, and for the exporter's metrics.
 - [CHANGELOG.md](CHANGELOG.md), a [Migration](infra/README.md#migration) guide and
   [design notes](docs/architecture.md#design-notes).
 
 ### Changed
+- AWS provider `>= 6.0.0, < 7.0.0` (was 5.x); each stack commits its `.terraform.lock.hcl`
+  ([Migration](infra/README.md#migration)).
+- A resource the importer creates in a run (a stub in pass 1, filled in a later pass) reports
+  `created`, matching the plan's `create` action (was `updated`).
 
 - The exporter always exports the Describe state of the bare resource ID (published content once
   published), never the CloudTrail request content.

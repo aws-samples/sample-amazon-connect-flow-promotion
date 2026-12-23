@@ -206,7 +206,7 @@ requests get HTTP 400 before anything is read.
 
 | Row status | Meaning |
 |---|---|
-| `created` | the resource did not exist and was created |
+| `created` | the resource did not exist before this run and was created (including a stub created in pass 1 and filled in a later pass) |
 | `updated` | an existing resource was overwritten |
 | `unchanged` | content already equal; nothing written |
 | `failed` | not imported; `error` (and `unresolved`) say why |

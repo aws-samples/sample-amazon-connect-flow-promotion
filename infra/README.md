@@ -53,7 +53,11 @@ In the pipeline model nothing in a target environment depends on the source acco
 
 ## Prerequisites
 
-* Terraform >= 1.6 (>= 1.7 to run `terraform test`), AWS provider `>= 5.70.0, < 6.0.0` (pinned in `versions.tf`).
+* Terraform >= 1.6 (>= 1.7 to run `terraform test`), AWS provider `>= 6.0.0, < 7.0.0` (`versions.tf`).
+  Each stack commits its `.terraform.lock.hcl`, which pins the exact provider build (6.75.0) with
+  checksums for Linux, macOS and Windows. To move to a newer provider, run
+  `terraform init -upgrade`, then `terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64 -platform=darwin_amd64 -platform=windows_amd64`,
+  and commit the lock file.
 * Python >= 3.10 with `pip`, `zip` and `rsync` for `scripts/package_lambdas.sh`.
 * Credentials for each account in the standard AWS chain.
 * Amazon Connect available in the Region and instance quota (one instance per stack that creates one).
@@ -327,6 +331,7 @@ every change.
 | Pipeline variable `RESOURCES` defaults to `none`; `RELEASE` (default `none`) is added; exactly one of them must be set. A Plan stage runs before the approval. `ATOMIC` defaults to `true` | Executions that pass `RESOURCES` keep working. Every execution now also runs the Plan build and a read-only importer invocation. A failed import rolls back by default | Scripts that start executions: pass `RESOURCES` or `RELEASE`. Pass `ATOMIC=false` to keep partial results |
 | Importer response: `imported` counts created and updated resources only; resources whose content already matched are counted in `unchanged`. A rollback or a failed release also answers 207 | Callers that compared `imported` with the number of requested resources see a smaller number | Count `imported + unchanged`, and treat `failed`, `skipped`, `rolled_back` and `release_failed` as failures (as `promote.py` does) |
 | Template schema v2 (`schema_version`, `status`, `references`) | The importer and `promote.py` read schema 1 and 2 and reject newer ones. A template without `status` counts as published | Publish the bulk triggers (`rd-module-bulk`, `rd-view-bulk`, `rd-flow-bulk`) or invoke a `bulk_export` to rewrite the repository in schema 2 |
+| AWS provider 6.x (`>= 6.0.0, < 7.0.0`) with committed lock files (was 5.x, lock files ignored) | `terraform init` fails on a working directory initialised with provider 5.x | Run `terraform init -upgrade` in each stack, then review the plan before applying (see the [AWS provider 6.0 upgrade guide](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/guides/version-6-upgrade)) |
 | Alarms and the reconciliation schedule are on by default | Each source and destination stack creates an alarm topic, a KMS key and five alarms per function; the source stack runs a daily bulk export | Set `alarm_emails` (and confirm), or `alarm_topic_arn`, or `enable_alarms = false`. Set `reconcile_schedule_expression = null` to disable the schedule |
 
 ## Destroy
