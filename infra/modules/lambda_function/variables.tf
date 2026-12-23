@@ -110,3 +110,21 @@ variable "dlq_event_source_arns" {
   type        = list(string)
   default     = []
 }
+
+variable "alarm_actions" {
+  description = "SNS topic ARNs an alarm notifies. Empty = no alarms. Non-empty creates the Errors and DLQ-depth alarms plus one alarm per metric_alarms entry."
+  type        = list(string)
+  default     = []
+}
+
+variable "metric_alarms" {
+  description = "EMF metric names (namespace metrics_namespace, dimension Function = function_name) that alarm when their 5-minute Sum is above 0."
+  type        = list(string)
+  default     = []
+}
+
+variable "metrics_namespace" {
+  description = "CloudWatch namespace the function emits its EMF metrics to (its METRICS_NAMESPACE)."
+  type        = string
+  default     = "ConnectFlowPromotion"
+}
