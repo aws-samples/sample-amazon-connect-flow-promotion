@@ -1,0 +1,133 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Offline checks for every change: unit and contract tests on the Lambda runtime's Python,
+# the Lambda packages, Terraform fmt / validate / test with mocked providers, and the
+# security scans documented in SECURITY.md. No AWS credentials are used or needed.
+# Actions are pinned to full commit SHAs (tag in the trailing comment); update both together.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  python:
+    name: Python tests (3.12, the Lambda runtime)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r lambdas/contact-flow-exporter/requirements-dev.txt \
+                                -r lambdas/contact-flow-importer/requirements-dev.txt
+      - name: Shared template contract
+        working-directory: lambdas/shared
+        run: python -m pytest -q
+      - name: Exporter
+        working-directory: lambdas/contact-flow-exporter
+        run: python -m pytest -q
+      - name: Importer (includes the exporter -> promote.py -> importer contract test)
+        working-directory: lambdas/contact-flow-importer
+        run: python -m pytest -q
+      - name: promote.py
+        working-directory: infra/scripts
+        run: python -m pytest -q -p no:cacheprovider test_promote.py
+      - name: Exporter registry smoke test
+        working-directory: lambdas/contact-flow-exporter/src
+        run: PYTHONPATH=../../shared python smoke_test_registry.py
+
+  package:
+    name: Lambda packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build both ZIPs (arm64)
+        run: PYTHON=python infra/scripts/package_lambdas.sh arm64
+      - name: Check the ZIP contents
+        run: |
+          for name in contact-flow-exporter contact-flow-importer; do
+            listing="$(unzip -Z1 "infra/build/$name.zip")"
+            for module in lambda_handler.py connect_template.py emf_metrics.py; do
+              grep -qx "$module" <<<"$listing" || { echo "::error::$name.zip is missing $module"; exit 1; }
+            done
+            if grep -q '^tests/' <<<"$listing"; then echo "::error::$name.zip contains tests"; exit 1; fi
+          done
+
+  terraform:
+    name: Terraform (${{ matrix.stack }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [source, destination, pipeline]
+    defaults:
+      run:
+        working-directory: infra/${{ matrix.stack }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.13.3"
+          terraform_wrapper: false
+      - name: Format
+        run: terraform fmt -check -recursive -diff . ../modules
+      - name: Init (lock file enforced, no backend)
+        run: terraform init -backend=false -input=false -lockfile=readonly
+      - name: Validate
+        run: terraform validate -no-color
+      - name: Test (mocked provider, no credentials)
+        run: terraform test -no-color
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install scanners (tested versions; see SECURITY.md)
+        run: python -m pip install bandit==1.9.4 checkov==3.4.5 pip-audit==2.10.1
+      - name: Bandit
+        run: bandit -r . --ini .bandit -q
+      - name: Checkov
+        run: checkov -d infra --framework terraform --quiet --compact
+      - name: pip-audit (exporter)
+        working-directory: lambdas/contact-flow-exporter
+        run: pip-audit -r requirements-dev.txt
+      - name: pip-audit (importer)
+        working-directory: lambdas/contact-flow-importer
+        run: pip-audit -r requirements-dev.txt

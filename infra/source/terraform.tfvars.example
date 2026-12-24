@@ -12,10 +12,32 @@ connect_instance_alias_suffix = "sandbox1"
 # Optional guard against applying to the wrong account:
 # allowed_account_ids = ["<12-digit account id>"]
 
-# Destination stack in ANOTHER account? List its account ID so its importer
-# role may read/archive exports (bucket policy). Not needed for same account.
-# destination_account_ids = ["<destination account id>"]
+# Destination stacks that read this bucket, as target_env => account ID. Each
+# importer role ('<prefix>-<env>-flow-importer-role') gets read-only access to
+# the exports plus its own mapping document; every listed role is denied
+# writes and deletes under the export prefix and archive root (any account).
+# destination_environments = {
+#   test01 = "<test account id>"
+#   prod   = "<prod account id>"
+# }
 # destination_name_prefix = "connect-flows"   # only if the destination uses a different name_prefix
+# (destination_account_ids is deprecated: read-only, role-name pattern.)
+
+# After each export, older exports of the same resource move under
+# <archive_root>/superseded/ (the exporter needs list/read/delete for that):
+# archive_superseded_exports = true
+# git_publish_required       = true   # a failed Git publish fails the invocation -> retries, then DLQ
+# bulk_export_continuation   = true   # long bulk exports re-invoke the exporter to finish
+
+# Daily reconciliation bulk export (repairs S3/Git after missed change events); null disables:
+# reconcile_schedule_expression = "rate(1 day)"
+
+# Alarms (exporter errors, DLQ messages, ExportFailures, GitPublishFailures,
+# BulkExportIncomplete) go to '<prefix>-<source_env>-alarms', encrypted with
+# kms_key_arn or a key this stack creates:
+# enable_alarms   = true
+# alarm_emails    = ["team-dl@example.com"]
+# alarm_topic_arn = "arn:aws:sns:<region>:<account>:<existing topic>"   # instead of the created topic
 
 # Use an existing instance instead of creating one:
 # create_connect_instance    = false

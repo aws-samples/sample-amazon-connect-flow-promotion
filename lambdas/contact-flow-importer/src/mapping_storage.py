@@ -21,6 +21,11 @@ supported, selected by ``MAPPING_STORAGE``:
 
 The S3 and DynamoDB defaults are **environment-derived** - they interpolate the
 target environment, never a literal bucket copied from one environment.
+
+Machine-written entries live in their own namespace, ``contact_flow_id``
+(source flow UUID -> target flow ARN, written after every flow import), so
+they can never shadow or be mistaken for an operator's ``contact_flow``
+override; the resolver checks them against the target's live flows before use.
 """
 
 import json
@@ -44,6 +49,10 @@ _MULTI_SEGMENT_TOKENS = ("lex_bot_alias", "bedrock_agent_alias")
 #: S3 returns when the precondition fails (412) or a concurrent write conflicts (409).
 _S3_WRITE_ATTEMPTS = 5
 _S3_CONDITION_FAILED = ("PreconditionFailed", "ConditionalRequestConflict")
+#: Namespace of the importer's own source flow ID -> target flow ARN records.
+MACHINE_FLOW_ID_TOKEN = "contact_flow_id"
+#: Namespaces the importer writes itself; accepted by the loader although no placeholder uses them.
+_MACHINE_TOKENS = (MACHINE_FLOW_ID_TOKEN,)
 
 
 class MappingStorageMixin:
@@ -106,7 +115,7 @@ class MappingStorageMixin:
         except Exception as exc:  # noqa: BLE001 - overrides are optional
             logger.warning("Override mappings unavailable from %s: %s", self.mapping_storage, exc)
             loaded = {}
-        known = set(self._known_tokens()) if hasattr(self, "_known_tokens") else set()
+        known = set(self._known_tokens()) | set(_MACHINE_TOKENS) if hasattr(self, "_known_tokens") else set()
         unknown = sorted(t for t in loaded if known and t not in known)
         if unknown:
             # A typo'd token ("queues", "lambda_function") would silently never apply.

@@ -20,7 +20,7 @@ Responsibilities:
   - _is_view_bulk_trigger         : detect view bulk-export trigger name
   - _is_export_excluded           : True for ANY bulk-trigger name (never exported)
   - _maybe_dispatch_bulk_export   : run the matching bulk export for a trigger name
-  - _maybe_mirror_deletions       : prune stale files from Bitbucket after bulk export
+  - _maybe_mirror_deletions       : prune stale files from every Git target after a complete bulk export
 
 CloudTrail records the Connect *request*, so identifiers arrive in many
 shapes: plain UUIDs, full ARNs, ``<uuid>:$SAVED`` qualified IDs and - on
@@ -55,6 +55,9 @@ SUPPORTED_EVENT_NAMES = frozenset(
         "CreateView",
     }
 )
+
+#: Resource types whose Git folder deletion mirroring may prune.
+_MIRRORED_TYPES = frozenset({"contact_flow", "contact_flow_module", "view"})
 
 _DEFAULT_FLOW_TRIGGER = "rd-flow-bulk"
 _DEFAULT_MODULE_TRIGGER = "rd-module-bulk"
@@ -250,12 +253,15 @@ def _is_export_excluded(resource_name: str) -> bool:
     )
 
 
-def _maybe_dispatch_bulk_export(resource_name: str, instance_id: str, event_name: str) -> Optional[Dict[str, Any]]:
+def _maybe_dispatch_bulk_export(
+    resource_name: str, instance_id: str, event_name: str, context: Optional[Any] = None
+) -> Optional[Dict[str, Any]]:
     """Run the bulk export matching ``resource_name``; None when it is no trigger.
 
     ``bulk_exporter`` is imported lazily because it imports this module.
     Module and view triggers are tested before the flow trigger so a custom
     flow trigger that happens to prefix the others cannot shadow them.
+    ``context`` (the Lambda context) lets the run stop before the deadline.
     """
     if not resource_name:
         return None
@@ -264,36 +270,50 @@ def _maybe_dispatch_bulk_export(resource_name: str, instance_id: str, event_name
 
     if _is_module_bulk_trigger(resource_name):
         logger.info("Module bulk trigger %s -> exporting all modules", resource_name)
-        return bulk_exporter._bulk_export_all_modules(_get_boto3_clients()[0], instance_id, event_name, resource_name)
+        return bulk_exporter._bulk_export_all_modules(
+            _get_boto3_clients()[0], instance_id, event_name, resource_name, context=context
+        )
     if _is_view_bulk_trigger(resource_name):
         logger.info("View bulk trigger %s -> exporting all views", resource_name)
-        return bulk_exporter._bulk_export_all_views(_get_boto3_clients()[0], instance_id, event_name, resource_name)
+        return bulk_exporter._bulk_export_all_views(
+            _get_boto3_clients()[0], instance_id, event_name, resource_name, context=context
+        )
     if _is_bulk_trigger(resource_name):
         logger.info("Flow bulk trigger %s -> exporting all contact flows", resource_name)
-        return bulk_exporter._bulk_export_all_flows(_get_boto3_clients()[0], instance_id, event_name, resource_name)
+        return bulk_exporter._bulk_export_all_flows(
+            _get_boto3_clients()[0], instance_id, event_name, resource_name, context=context
+        )
     return None
 
 
 def _maybe_mirror_deletions(
     resource_type: str, kept_names: List[str], env_name: str, instance_id: str, timestamp: str
-) -> None:
-    """Prune Git files whose resource no longer exists (after a bulk export).
+) -> int:
+    """Prune Git files whose resource no longer exists (after a complete bulk export).
 
-    Guards, in order: ``MIRROR_DELETIONS`` must be enabled; an empty kept list
-    is refused (an empty listing is far more likely an API/permission failure
-    than an empty instance); the publisher only ever touches the folder mapped
-    to ``resource_type``. Never raises - deletion mirroring is housekeeping.
+    Guards, in order: ``MIRROR_DELETIONS`` must be enabled; only the three
+    exported types are mirrored (their folders are the only ones the
+    exporter owns - humans commit ``releases/`` and other files to the same
+    repository); an empty kept list is refused (an empty listing is far more
+    likely an API/permission failure than an empty instance); each publisher
+    only ever touches the folder mapped to ``resource_type``. Never raises -
+    deletion mirroring is housekeeping. Returns the number of Git targets
+    whose mirroring failed (for the ``GitPublishFailures`` metric).
     """
     if os.environ.get("MIRROR_DELETIONS", "true").strip().lower() in ("false", "0", "no", "off"):
         logger.info("MIRROR_DELETIONS disabled; not pruning %s", resource_type)
-        return
+        return 0
+    if resource_type not in _MIRRORED_TYPES:
+        logger.warning("Refusing to mirror deletions for %s: not an exported resource type", resource_type)
+        return 0
     if not kept_names:
         logger.warning("Refusing to mirror deletions for %s: kept-names list is empty", resource_type)
-        return
+        return 0
     from bitbucket_publisher import delete_stale_from_bitbucket
     from codecommit_publisher import delete_stale_from_codecommit
 
     # Each Git target is pruned independently: one failing never blocks the other.
+    failures = 0
     for label, delete_stale in (
         ("Bitbucket", delete_stale_from_bitbucket),
         ("CodeCommit", delete_stale_from_codecommit),
@@ -305,6 +325,9 @@ def _maybe_mirror_deletions(
                     "Mirrored %s %s deletion(s) for %s: %s", label, len(result["deleted"]), resource_type, result["deleted"]
                 )
             elif not result.get("success") and not result.get("skipped"):
+                failures += 1
                 logger.warning("%s deletion mirroring for %s failed: %s", label, resource_type, result.get("error"))
         except Exception as exc:  # noqa: BLE001 - housekeeping must not fail the export
+            failures += 1
             logger.warning("%s deletion mirroring for %s raised: %s", label, resource_type, exc)
+    return failures

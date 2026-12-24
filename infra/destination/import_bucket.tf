@@ -10,6 +10,7 @@
 # Import bucket (create_import_bucket = true): the landing zone for templates
 # a promotion pipeline delivers into THIS account. Layout the importer reads:
 #   {export_prefix}/{contact-flows|contact-flow-modules|views}/{source_env}/<Name>_<ts>.json
+#   plans/<plan_id>/{export_prefix}/...  (the pipeline's Plan stage; expires after plan_retention_days)
 # Processed objects move under {archive_root}/. Private, versioned, TLS-only.
 # ---------------------------------------------------------------------------
 resource "aws_s3_bucket" "imports" {
@@ -89,6 +90,21 @@ resource "aws_s3_bucket_lifecycle_configuration" "imports" {
       abort_incomplete_multipart_upload {
         days_after_initiation = 7
       }
+    }
+  }
+
+  # Plan deliveries are only needed while a pipeline execution waits for approval.
+  rule {
+    id     = "expire-plans"
+    status = "Enabled"
+    filter {
+      prefix = "${local.plan_prefix}/"
+    }
+    expiration {
+      days = var.plan_retention_days
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
     }
   }
 

@@ -192,7 +192,11 @@ class DataTableResolverMixin:
             target, _source = self._resolve_data_table(name)
             return target + qualifier, target != uuid
         override = self.get_override("data_table", uuid)
-        if override:
+        out_of_scope = self._override_out_of_scope("data_table", override) if override else None
+        if out_of_scope:
+            logger.warning("Override for DataTableId %s ignored: %s (%r)", uuid, out_of_scope, override)
+            self._report["warnings"].append(f"data_table {uuid} override ignored: {out_of_scope}")
+        elif override:
             return override + qualifier, True
         fallback = self._fallback_data_table_uuid()
         if fallback:

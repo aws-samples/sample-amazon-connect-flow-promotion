@@ -64,6 +64,53 @@ resource "aws_lambda_permission" "exporter_from_eventbridge" {
 }
 
 # ---------------------------------------------------------------------------
+# Reconciliation: a scheduled bulk export of every resource type. Change
+# events can be lost (no trail, a CloudTrail delivery gap, an event that
+# exhausted its retries); this run re-exports the instance's current state so
+# S3, Git and manifest.json converge anyway. Modules and views go first so
+# flows that reference them resolve.
+# ---------------------------------------------------------------------------
+locals {
+  reconcile_enabled = var.reconcile_schedule_expression != null
+  reconcile_payload = {
+    action         = "bulk_export"
+    resource_types = ["contact_flow_module", "view", "contact_flow"]
+  }
+}
+
+resource "aws_cloudwatch_event_rule" "reconcile" {
+  count               = local.reconcile_enabled ? 1 : 0
+  name                = "${var.name_prefix}-${var.source_env}-reconcile"
+  description         = "Scheduled reconciliation bulk export of the ${var.source_env} instance."
+  schedule_expression = var.reconcile_schedule_expression
+}
+
+resource "aws_cloudwatch_event_target" "reconcile" {
+  count = local.reconcile_enabled ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.reconcile[0].name
+  arn   = module.exporter.function_arn
+  input = jsonencode(local.reconcile_payload)
+
+  retry_policy {
+    maximum_retry_attempts       = 4
+    maximum_event_age_in_seconds = 3600
+  }
+
+  dead_letter_config {
+    arn = module.exporter.dlq_arn
+  }
+}
+
+resource "aws_lambda_permission" "exporter_from_reconcile" {
+  count         = local.reconcile_enabled ? 1 : 0
+  statement_id  = "AllowReconcileSchedule"
+  action        = "lambda:InvokeFunction"
+  function_name = module.exporter.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.reconcile[0].arn
+}
+
+# ---------------------------------------------------------------------------
 # Optional management-events trail (only if the account has none).
 # ---------------------------------------------------------------------------
 resource "aws_s3_bucket" "trail" {

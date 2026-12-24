@@ -30,6 +30,7 @@ from moto import mock_aws
 import bitbucket_publisher
 import bulk_exporter
 import connect_api_client
+import connect_template
 import flow_exporter
 import lambda_handler
 from arn_substitution import UnresolvedResourceError, _make_placeholder
@@ -222,6 +223,7 @@ def test_single_export_writes_portable_payload_to_s3(s3, connect):
     assert len(keys) == 1
     assert keys[0].startswith(f"connect-exports/contact-flows/dev01/{IID}/Main_Inbound_Flow_")
     payload = json.loads(s3.get_object(Bucket="export-bucket", Key=keys[0])["Body"].read())
+    assert payload["schema_version"] == 2 and payload["status"] == "PUBLISHED"
     assert payload["contact_flow_type"] == "CUSTOMER_QUEUE"
     assert payload["arn_substitutions"] == {"queue": 1, "lambda": 1}
     assert payload["content_source"] == "describe_api"
@@ -278,24 +280,165 @@ def test_single_export_also_lands_in_codecommit_when_configured(s3, connect, mon
     assert len(_objects(s3)) == 1  # S3 remains the system of record
 
 
-def test_codecommit_failure_never_fails_the_export(s3, connect, monkeypatch):
+def test_codecommit_failure_raises_after_the_s3_write_unless_not_required(s3, connect, monkeypatch):
     import codecommit_publisher
     from test_codecommit_publisher import FakeCodeCommit
 
     monkeypatch.setattr(codecommit_publisher, "_client", FakeCodeCommit(exists=False))
     monkeypatch.setenv("CODECOMMIT_REPOSITORY", "flows")
     connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    with pytest.raises(flow_exporter.GitPublishError) as raised:
+        lambda_handler.handler(_event(contactFlowId=FID))
+    assert raised.value.result["codecommit"]["error_type"] == "codecommit_config"
+    assert _objects(s3) == [raised.value.result["s3_key"]]  # S3 (system of record) was written first
+    monkeypatch.setenv("GIT_PUBLISH_REQUIRED", "false")
     resp = lambda_handler.handler(_event(contactFlowId=FID))
     assert resp["statusCode"] == 200 and resp["body"]["codecommit"]["error_type"] == "codecommit_config"
-    assert len(_objects(s3)) == 1
+    assert resp["body"]["git_publish_failures"] == 1
 
 
-def test_event_content_used_only_when_not_redacted(s3, connect):
+def _payload(s3, key):
+    return json.loads(s3.get_object(Bucket="export-bucket", Key=key)["Body"].read())
+
+
+def _audited_event(rid=FID, event_id="ev-1", when="2026-01-01T10:00:00Z", **request):
+    event = _event(rid=rid, **request)
+    event["id"] = "eventbridge-envelope-id"
+    event["detail"].update(
+        {
+            "eventID": event_id,
+            "eventTime": when,
+            "userIdentity": {"arn": "arn:aws:sts::123456789012:assumed-role/ConnectAdmin/jane.doe"},
+        }
+    )
+    return event
+
+
+def test_event_request_content_is_never_exported(s3, connect):
+    """The CloudTrail request content is a stale snapshot of one save; only Describe is exported."""
     connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
-    resp = lambda_handler.handler(_event(content=_flow_content()))
-    assert resp["body"]["content_source"] == "cloudtrail_event"
-    resp = lambda_handler.handler(_event(content="HIDDEN_DUE_TO_SECURITY_REASONS"))
-    assert resp["body"]["content_source"] == "describe_api"
+    stale = _flow_content(connect_arn("queue", "bbbbbbbb-0000-0000-0000-000000000000"))
+    # Strict mode would raise on the stale content's unknown queue had it been used.
+    resp = lambda_handler.handler(_event(content=stale, name="F"))
+    assert resp["statusCode"] == 200 and resp["body"]["content_source"] == "describe_api"
+    content = json.dumps(_payload(s3, resp["body"]["s3_key"])["content"])
+    assert _make_placeholder("queue", "Sales") in content and "bbbbbbbb" not in content
+
+
+def test_reordered_events_converge_to_the_describe_state(s3, connect, monkeypatch):
+    """Save 1 and save 2 delivered in reverse order (async retry): S3 and Git end at the current state."""
+    import codecommit_publisher
+    from test_codecommit_publisher import FakeCodeCommit
+
+    repo = FakeCodeCommit()
+    monkeypatch.setattr(codecommit_publisher, "_client", repo)
+    monkeypatch.setenv("CODECOMMIT_REPOSITORY", "flows")
+    first_save = _flow_content(connect_arn("queue", "bbbbbbbb-0000-0000-0000-000000000000"))
+    current = _flow_content()  # save 2 is what Connect holds now
+    connect(flows={FID: {"Name": "Main IVR", "Type": "CONTACT_FLOW", "Content": current}})
+    timestamps = iter(["20260101T100002Z", "20260101T100003Z"])
+    real_export = flow_exporter.export_resource
+    monkeypatch.setattr(
+        lambda_handler, "export_resource", lambda *a, **k: real_export(*a, **dict(k, timestamp=next(timestamps)))
+    )
+    late_second = lambda_handler.handler(_audited_event(event_id="save-2", content=current))
+    late_first = lambda_handler.handler(_audited_event(event_id="save-1", content=first_save))
+    assert late_second["statusCode"] == late_first["statusCode"] == 200
+    newest = late_first["body"]["s3_key"]
+    assert [k for k in _objects(s3) if k.startswith("connect-exports/")] == [newest]  # the older one is archived
+    newest_content = _payload(s3, newest)["content"]
+    archived = f"archive/superseded/2026/01/01/{late_second['body']['s3_key']}"
+    assert newest_content == _payload(s3, archived)["content"]
+    assert _make_placeholder("queue", "Sales") in json.dumps(newest_content)
+    assert "bbbbbbbb" not in json.dumps(newest_content)
+    assert repo.stored("contact-flows/Main_IVR.json")["content"] == newest_content
+    assert len(repo.commits) == 1  # the late, older event found Git already current: no commit
+
+
+def test_published_flow_is_described_by_bare_id_only(s3, connect):
+    """A ``:$SAVED`` qualifier in the event is stripped: once published, drafts are never exported."""
+    flow = {"Name": "F", "Type": "CONTACT_FLOW", "Status": "PUBLISHED", "Content": _flow_content()}
+    client = connect(flows={FID: flow})
+    resp = lambda_handler.handler(_event(contactFlowId=f"{FID}:$SAVED"))
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "PUBLISHED"
+    assert [c.kwargs["ContactFlowId"] for c in client.describe_contact_flow.call_args_list] == [FID]
+
+
+def test_saved_only_flow_exports_with_status_saved(s3, connect, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        flow_exporter, "push_to_bitbucket", lambda rtype, name, doc, *a: captured.update(doc) or {"success": True}
+    )
+    connect(flows={FID: {"Name": "Draft", "Type": "CONTACT_FLOW", "Status": "SAVED", "Content": _flow_content()}})
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "SAVED"
+    assert _payload(s3, resp["body"]["s3_key"])["status"] == "SAVED"
+    document = bitbucket_publisher._extract_flow_content("contact_flow", captured)
+    assert document["status"] == "SAVED" and connect_template.is_unpublished(document)
+
+
+def test_never_published_flow_reads_saved_content_and_records_saved(s3, connect):
+    """DescribeContactFlow may refuse a never-published flow; its saved content is then exported as SAVED."""
+    client = connect(flows={})
+    calls = []
+
+    def describe(InstanceId, ContactFlowId):
+        calls.append(ContactFlowId)
+        if ContactFlowId == FID:
+            raise ClientError({"Error": {"Code": "ContactFlowNotPublishedException", "Message": "x"}}, "Describe")
+        # Even if the response claimed PUBLISHED, a flow with no published content is a draft.
+        return {"ContactFlow": {"Id": FID, "Name": "Draft", "Type": "CONTACT_FLOW", "Status": "PUBLISHED",
+                                "Content": _flow_content()}}  # fmt: skip
+
+    client.describe_contact_flow.side_effect = describe
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "SAVED"
+    assert calls == [FID, f"{FID}:$SAVED"]
+
+
+def test_unpublished_view_exports_saved_content_and_deleted_view_is_404(s3, connect):
+    client = connect(views={})
+    saved = {"Id": "v1", "Name": "Draft View", "Status": "SAVED", "Content": {"Template": "{}", "Actions": []}}
+    deleted = set()
+
+    def describe_view(InstanceId, ViewId):
+        if ViewId == "v1:$SAVED" and "v1" not in deleted:
+            return {"View": saved}
+        raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "unpublished"}}, "DescribeView")
+
+    client.describe_view.side_effect = describe_view
+    event = _event("UpdateViewContent")
+    event["detail"]["requestParameters"] = {"instanceId": IID, "viewId": "v1"}
+    resp = lambda_handler.handler(event)
+    assert resp["statusCode"] == 200 and resp["body"]["status"] == "SAVED"
+    deleted.add("v1")
+    assert lambda_handler.handler(event)["statusCode"] == 404
+
+
+def test_s3_payload_is_schema_v2_with_audit_fields(s3, connect):
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    resp = lambda_handler.handler(_audited_event())
+    payload = _payload(s3, resp["body"]["s3_key"])
+    assert payload["schema_version"] == 2 and payload["status"] == "PUBLISHED"
+    assert payload["changed_by"] == "arn:aws:sts::123456789012:assumed-role/ConnectAdmin/jane.doe"
+    assert (payload["source_event_time"], payload["source_event_id"]) == ("2026-01-01T10:00:00Z", "ev-1")
+    assert payload["references"] == {
+        _make_placeholder("queue", "Sales"): {"type": "queue", "name": "Sales"},
+        _make_placeholder("lambda", "dev01-fn"): {"type": "lambda", "name": "dev01-fn"},
+    }
+    # Existing payload fields are kept for readers of schema v1.
+    for field in ("event_name", "resource_id", "resource_name", "exported_at", "arn_substitutions", "content_source"):
+        assert field in payload, field
+
+
+def test_audit_fields_fall_back_to_the_envelope_and_ignore_non_strings():
+    event = {"id": "eb-1", "time": "2026-01-01T00:00:00Z", "detail": {"userIdentity": {"arn": 42}}}
+    assert lambda_handler._event_audit(event) == {
+        "changed_by": None,
+        "source_event_time": "2026-01-01T00:00:00Z",
+        "source_event_id": "eb-1",
+    }
+    assert lambda_handler._event_audit({"detail": "x"})["changed_by"] is None
 
 
 def test_substitution_can_be_disabled(s3, connect, monkeypatch):
@@ -313,8 +456,7 @@ def test_strict_mode_unresolved_fails_loudly(s3, connect):
     assert _objects(s3) == []
 
 
-def test_git_failure_does_not_fail_s3_export(s3, connect, monkeypatch):
-    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+def _failing_bitbucket(monkeypatch, message="network down"):
     monkeypatch.setenv("BITBUCKET_PUSH_ENABLED", "true")
     monkeypatch.setenv("BITBUCKET_BASE_URL", "https://bitbucket.example")
     monkeypatch.setenv("BITBUCKET_PROJECT", "p")
@@ -323,12 +465,71 @@ def test_git_failure_does_not_fail_s3_export(s3, connect, monkeypatch):
     monkeypatch.setattr(
         bitbucket_publisher,
         "_write_commit_push_with_reclone",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("network down")),
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError(message)),
     )
+
+
+def test_git_failure_raises_after_the_s3_object_exists(s3, connect, monkeypatch):
+    """The pipeline promotes from Git: a failed push must fail the invocation (async retry, then DLQ)."""
+    import codecommit_publisher
+    from test_codecommit_publisher import FakeCodeCommit
+
+    repo = FakeCodeCommit()
+    monkeypatch.setattr(codecommit_publisher, "_client", repo)
+    monkeypatch.setenv("CODECOMMIT_REPOSITORY", "flows")
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    _failing_bitbucket(monkeypatch)
+    with pytest.raises(flow_exporter.GitPublishError, match="bitbucket") as raised:
+        lambda_handler.handler(_event())
+    key = raised.value.result["s3_key"]
+    assert _objects(s3) == [key] and _payload(s3, key)["resource_name"] == "F"
+    assert raised.value.failures == 1
+    assert "contact-flows/F.json" in repo.commits[-1][1]  # the other publisher still ran
+
+
+def test_git_failure_is_reported_not_raised_when_not_required(s3, connect, monkeypatch):
+    monkeypatch.setenv("GIT_PUBLISH_REQUIRED", "false")
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    _failing_bitbucket(monkeypatch)
     resp = lambda_handler.handler(_event())
     assert resp["statusCode"] == 200 and resp["body"]["success"] is True
-    assert resp["body"]["git"]["success"] is False
+    assert resp["body"]["git"]["success"] is False and resp["body"]["git_publish_failures"] == 1
     assert len(_objects(s3)) == 1
+
+
+def test_captcha_lockout_is_counted_but_never_raised(s3, connect, monkeypatch):
+    """Retrying cannot clear a CAPTCHA lockout (it extends it), so it never fails the invocation."""
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    _failing_bitbucket(monkeypatch, "Authentication failed: CAPTCHA required")
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["git"]["error_type"] == "bitbucket_account_locked"
+    assert resp["body"]["git_publish_failures"] == 1
+
+
+def test_unconfigured_publishers_are_not_failures(s3, connect):
+    connect(flows={FID: {"Name": "F", "Type": "CONTACT_FLOW", "Content": _flow_content()}})
+    resp = lambda_handler.handler(_event())
+    assert resp["statusCode"] == 200 and resp["body"]["git_publish_failures"] == 0
+    assert resp["body"]["git"]["skipped"] and resp["body"]["codecommit"]["skipped"]
+
+
+def test_bulk_records_a_git_failure_and_carries_on(s3, connect, quiet_git, monkeypatch):
+    connect(flows=_bulk_flows())
+    real_push = flow_exporter.push_to_bitbucket
+
+    def push(rtype, name, *args):
+        if name == "FL-Hold":
+            return {"success": False, "error_type": "bitbucket_error", "error": "network down"}
+        return real_push(rtype, name, *args)
+
+    monkeypatch.setattr(flow_exporter, "push_to_bitbucket", push)
+    resp = lambda_handler.handler(_event(rid=TRIGGER_ID))
+    body = resp["body"]
+    assert resp["statusCode"] == 207 and body["exported"] == 2 and body["failed"] == 1
+    failure = body["failures"][0]
+    assert failure["error_type"] == "git_publish" and failure["resource_name"] == "FL-Hold"
+    assert "FL-Hold" in quiet_git["mirror"][0][1]  # a Git failure is never evidence of a deletion
+    assert any("FL-Hold" in key for key in _objects(s3))  # the S3 export was written
 
 
 def test_module_export_keeps_settings(s3, connect, monkeypatch):

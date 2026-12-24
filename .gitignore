@@ -16,8 +16,9 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
-# Provider lock files are environment-specific in this sample (re-created by `terraform init`).
-.terraform.lock.hcl
+# Provider lock files ARE committed (infra/*/.terraform.lock.hcl): they pin the exact provider
+# build and its checksums for every platform. Update with `terraform init -upgrade` and
+# `terraform providers lock -platform=...` (see infra/README.md).
 
 # ---------------------------------------------------------------- Build output
 infra/build/

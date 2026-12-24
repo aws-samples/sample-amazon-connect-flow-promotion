@@ -4,7 +4,7 @@
 locals {
   account_id = data.aws_caller_identity.current.account_id
   partition  = data.aws_partition.current.partition
-  region     = data.aws_region.current.name
+  region     = data.aws_region.current.region
 
   tags = merge(
     {
@@ -36,8 +36,21 @@ locals {
 
   same_account_and_region = local.bucket_account_id == local.account_id && local.bucket_region == local.region
 
-  mapping_table_name = "${var.name_prefix}-flow-mappings"
-  mapping_s3_key     = "connect-flow-promotion/flow-mappings/${var.target_env}.json"
+  # target_env is part of every account-scoped name, so two destination
+  # stacks in one account (e.g. test01 and staging) never collide.
+  mapping_table_name             = coalesce(var.mapping_table_name, "${var.name_prefix}-${var.target_env}-flow-mappings")
+  mapping_s3_key                 = "connect-flow-promotion/flow-mappings/${var.target_env}.json"
+  import_notification_topic_name = coalesce(var.import_notification_topic_name, "${var.name_prefix}-${var.target_env}-import-notifications")
+
+  # The importer archives only in a bucket this stack owns: a shared source
+  # bucket is read-only for it (the source stack's bucket policy denies writes).
+  archive_after_import = var.archive_after_import != null ? var.archive_after_import : var.create_import_bucket
+
+  # Plan deliveries of the pipeline (importer PLAN_PREFIX). The pipeline writes
+  # plans/<plan_id>/..., so the value is fixed rather than configurable.
+  plan_prefix = "plans"
+
+  release_alias_enabled = var.release_alias_name != ""
 
   in_vpc = length(var.vpc_subnet_ids) > 0
 }

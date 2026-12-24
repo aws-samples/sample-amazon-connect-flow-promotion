@@ -13,6 +13,7 @@ import json
 import pytest
 from botocore.exceptions import ClientError
 
+import bitbucket_publisher
 import bulk_exporter
 import codecommit_publisher as cc
 import event_router
@@ -120,7 +121,9 @@ def test_layout_and_document_match_the_bitbucket_publisher(repo):
     r = cc.push_to_codecommit("contact_flow", "My Flow/v2", payload("My Flow/v2", "AGENT_HOLD"), IID, "dev01")
     assert r["success"] and r["changed"] and r["path"] == "contact-flows/My_Flow-v2.json"
     doc = repo.stored("contact-flows/My_Flow-v2.json")
-    assert doc["type"] == "AGENT_HOLD" and set(doc) == {"resource_name", "resource_type", "type", "description", "content"}
+    assert doc["type"] == "AGENT_HOLD"
+    assert doc == bitbucket_publisher._extract_flow_content("contact_flow", payload("My Flow/v2", "AGENT_HOLD"))
+    assert doc["schema_version"] == 2 and doc["status"] == "PUBLISHED" and doc["references"] == {}
     # modules and views land in their own folders with the specific type
     cc.push_to_codecommit("contact_flow_module", "M", payload("M", module_settings="{}"), IID, "dev01")
     cc.push_to_codecommit("view", "V", payload("V"), IID, "dev01")
@@ -133,6 +136,14 @@ def test_first_commit_to_an_empty_repository_has_no_parent(repo):
     cc.push_to_codecommit("contact_flow", "F", payload("F"), IID, "dev01")
     assert "parentCommitId" not in repo.put_calls[0]
     assert repo.put_calls[0]["commitMessage"] == f"export(contact_flow): F [dev01/{IID}]"
+
+
+def test_single_export_commit_records_author_and_event_trailers(repo):
+    audited = payload("F", changed_by="arn:aws:iam::123456789012:user/jane", source_event_id="e-1")
+    cc.push_to_codecommit("contact_flow", "F", audited, IID, "dev01")
+    assert repo.put_calls[0]["commitMessage"] == (
+        f"export(contact_flow): F [dev01/{IID}]\n\nChanged-by: arn:aws:iam::123456789012:user/jane\nEvent-id: e-1"
+    )
 
 
 def test_identical_content_makes_no_new_commit(repo):
@@ -228,6 +239,35 @@ def test_only_the_named_folder_is_touched(repo):
     cc.push_to_codecommit("view", "V", payload("V"), IID, "dev01")
     cc.delete_stale_from_codecommit("contact_flow", ["Other"], "dev01", IID, "ts")
     assert "views/V.json" in repo.commits[-1][1]
+
+
+def test_mirror_deletions_never_touch_releases_or_other_human_files(repo):
+    _seed(repo, ["Keep", "Gone"])
+    cc.push_manifest_to_codecommit(_entries("contact_flow", "Keep"), "dev01", IID, "t1")
+    files = repo._files()
+    files.update({"releases/R1.json": b"{}", "contact-flows/notes.txt": b"x", "contact-flows/sub/X.json": b"{}"})
+    repo.commits.append(("c-human", files))
+    for resource_type in ("contact_flow", "contact_flow_module", "view"):
+        cc.delete_stale_from_codecommit(resource_type, ["Keep"], "dev01", IID, "ts")
+    remaining = set(repo.commits[-1][1])
+    assert {"releases/R1.json", "manifest.json", "contact-flows/notes.txt", "contact-flows/sub/X.json"} <= remaining
+    assert "contact-flows/Gone.json" not in remaining and "contact-flows/Keep.json" in remaining
+
+
+def test_mirror_deletions_ignore_listing_entries_outside_the_folder(repo, monkeypatch):
+    _seed(repo, ["A"])
+    files = repo._files()
+    files["releases/R1.json"] = b"{}"
+    repo.commits.append(("c-human", files))
+    forged = [
+        {"relativePath": "../releases/R1.json", "absolutePath": "releases/R1.json"},
+        {"relativePath": "R1.json", "absolutePath": "releases/R1.json"},
+        {"relativePath": "A.json", "absolutePath": "contact-flows/A.json"},
+    ]
+    monkeypatch.setattr(repo, "get_folder", lambda **kw: {"files": forged})
+    result = cc.delete_stale_from_codecommit("contact_flow", ["Other"], "dev01", IID, "ts")
+    assert result["deleted"] == ["contact-flows/A.json"]
+    assert "releases/R1.json" in repo.commits[-1][1]
 
 
 def test_large_prunes_are_batched_under_the_api_limit(repo, monkeypatch):

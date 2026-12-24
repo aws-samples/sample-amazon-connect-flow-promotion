@@ -28,6 +28,16 @@ Responsibilities:
   - get_view_by_name        : paginated, cached customer-managed view lookup
   - create_view             : CreateView
   - update_view_content     : UpdateViewContent
+  - describe_module         : DescribeContactFlowModule
+  - describe_view           : DescribeView ($LATEST, then $SAVED for never-published views)
+  - create_version          : CreateContactFlowVersion / CreateContactFlowModuleVersion / CreateViewVersion
+  - find_alias              : ListContactFlowAliases / ListContactFlowModuleAliases, matched by name
+  - create_alias            : CreateContactFlowAlias / CreateContactFlowModuleAlias
+  - update_alias            : UpdateContactFlowAlias / UpdateContactFlowModuleAlias
+
+Previous state for a rollback is written back with the ordinary update
+calls (``update_flow_content`` / ``update_module_content`` /
+``update_view_content``): a restore is an overwrite with older content.
 """
 
 import json
@@ -44,6 +54,38 @@ from retry_utils import retry_operation
 from utils.errors import FlowValidationError
 
 logger = logging.getLogger(__name__)
+
+#: Per resource type: version API, its ID parameter, and the alias APIs with
+#: their version parameter and summary list key (flows and modules only).
+_VERSION_API: Dict[str, Dict[str, str]] = {
+    "contact_flow": {"method": "create_contact_flow_version", "id": "ContactFlowId", "description": "Description"},
+    "contact_flow_module": {
+        "method": "create_contact_flow_module_version",
+        "id": "ContactFlowModuleId",
+        "description": "Description",
+    },
+    "view": {"method": "create_view_version", "id": "ViewId", "description": "VersionDescription"},
+}
+_ALIAS_API: Dict[str, Dict[str, str]] = {
+    "contact_flow": {
+        "id": "ContactFlowId",
+        "version": "ContactFlowVersion",
+        "list": "list_contact_flow_aliases",
+        "list_key": "ContactFlowAliasSummaryList",
+        "create": "create_contact_flow_alias",
+        "update": "update_contact_flow_alias",
+    },
+    "contact_flow_module": {
+        "id": "ContactFlowModuleId",
+        "version": "ContactFlowModuleVersion",
+        "list": "list_contact_flow_module_aliases",
+        "list_key": "ContactFlowModuleAliasSummaryList",
+        "create": "create_contact_flow_module_alias",
+        "update": "update_contact_flow_module_alias",
+    },
+}
+#: DescribeView errors meaning "no published ($LATEST) content" - the view is retried as ``:$SAVED``.
+_VIEW_NOT_PUBLISHED_CODES = ("ResourceNotFoundException", "InvalidRequestException", "InvalidParameterException")
 
 
 class ConnectClient:
@@ -469,3 +511,111 @@ class ConnectClient:
             Content=content,
         )
         return (response or {}).get("View") or {}
+
+    # ------------------------------------------------------------------ describe (current state)
+    def describe_module(self, module_id: str) -> Dict[str, Any]:
+        """Return the ``ContactFlowModule`` structure (``Content`` parsed; ``Settings`` stays a string).
+
+        ``Settings`` is kept verbatim because it is written back verbatim on
+        a restore; parsing and re-serialising could reorder a schema the
+        module designer relies on.
+        """
+        response = retry_operation(
+            self.client.describe_contact_flow_module,
+            operation_name="describe_contact_flow_module",
+            InstanceId=self.instance_id,
+            ContactFlowModuleId=module_id,
+        )
+        module = dict(response.get("ContactFlowModule") or {})
+        if isinstance(module.get("Content"), str):
+            try:
+                module["Content"] = json.loads(module["Content"])
+            except ValueError:
+                logger.warning("Module %s returned non-JSON content", module_id)
+        return module
+
+    def describe_view(self, view_id: str) -> Dict[str, Any]:
+        """Return the ``View`` structure: its published (``$LATEST``) content, else its ``$SAVED`` draft.
+
+        DescribeView without a qualifier fails for a view that was never
+        published; the draft is then the only state there is to compare
+        against or restore.
+        """
+        try:
+            response = retry_operation(
+                self.client.describe_view, operation_name="describe_view", InstanceId=self.instance_id, ViewId=view_id
+            )
+        except ClientError as exc:
+            if (exc.response.get("Error") or {}).get("Code") not in _VIEW_NOT_PUBLISHED_CODES:
+                raise
+            response = retry_operation(
+                self.client.describe_view,
+                operation_name="describe_view",
+                InstanceId=self.instance_id,
+                ViewId=f"{view_id}:$SAVED",
+            )
+        return dict((response or {}).get("View") or {})
+
+    # ------------------------------------------------------------------ versions and aliases
+    def create_version(self, resource_type: str, resource_id: str, description: str) -> Optional[int]:
+        """Publish an immutable version of the resource's current content; returns its number.
+
+        Raises whatever Connect raises (quota, permission, a flow that was
+        never published) - callers decide whether that is fatal.
+        """
+        api = _VERSION_API[resource_type]
+        kwargs: Dict[str, Any] = {"InstanceId": self.instance_id, api["id"]: resource_id}
+        if description:
+            kwargs[api["description"]] = description[:250]
+        method = getattr(self.client, api["method"])
+        response = retry_operation(method, operation_name=api["method"], **kwargs) or {}
+        version = response.get("Version")
+        if version is None:
+            version = (response.get("View") or {}).get("Version")
+        logger.info("Created version %s of %s %s", version, resource_type, resource_id)
+        return int(version) if version is not None else None
+
+    def find_alias(self, resource_type: str, resource_id: str, alias_name: str) -> Optional[Dict[str, Any]]:
+        """Alias summary ``{AliasId, AliasName, Version, ...}`` named ``alias_name``, or None (paginated)."""
+        api = _ALIAS_API[resource_type]
+        method = getattr(self.client, api["list"])
+        token: Optional[str] = None
+        while True:
+            kwargs: Dict[str, Any] = {"InstanceId": self.instance_id, api["id"]: resource_id, "MaxResults": 100}
+            if token:
+                kwargs["NextToken"] = token
+            page = retry_operation(method, operation_name=api["list"], **kwargs) or {}
+            for summary in page.get(api["list_key"], []) or []:
+                if summary.get("AliasName") == alias_name:
+                    return summary
+            token = page.get("NextToken")
+            if not token:
+                return None
+
+    def create_alias(
+        self, resource_type: str, resource_id: str, alias_name: str, version: int, description: str = ""
+    ) -> Optional[str]:
+        """Create alias ``alias_name`` pointing at ``version``; returns the new alias ID."""
+        api = _ALIAS_API[resource_type]
+        kwargs: Dict[str, Any] = {
+            "InstanceId": self.instance_id,
+            api["id"]: resource_id,
+            api["version"]: int(version),
+            "AliasName": alias_name,
+        }
+        if description:
+            kwargs["Description"] = description[:250]
+        response = retry_operation(getattr(self.client, api["create"]), operation_name=api["create"], **kwargs) or {}
+        return response.get("Id")
+
+    def update_alias(self, resource_type: str, resource_id: str, alias_id: str, version: int) -> None:
+        """Point an existing alias at ``version``."""
+        api = _ALIAS_API[resource_type]
+        retry_operation(
+            getattr(self.client, api["update"]),
+            operation_name=api["update"],
+            InstanceId=self.instance_id,
+            AliasId=alias_id,
+            **{api["id"]: resource_id, api["version"]: int(version)},
+        )
+

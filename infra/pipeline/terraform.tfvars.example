@@ -21,10 +21,18 @@ environments = {
   #   region     = "us-east-1"
   # }
   # prod = {
-  #   account_id = "<prod account id>"
-  #   region     = "us-east-1"  # approval is on by default
+  #   account_id                = "<prod account id>"
+  #   region                    = "us-east-1" # approval is on by default
+  #   promote_after             = "test01"    # only templates test01 already got, unchanged
+  #   require_distinct_approver = true        # whoever starts a promotion cannot approve it
+  #   # allow_unpublished       = false       # default: SAVED (never published) templates are refused
   # }
 }
+# Promote to prod what test01 got: start the prod pipeline on the same commit, e.g.
+#   aws codepipeline start-pipeline-execution --name connect-flows-promote-prod \
+#     --source-revisions actionName=Source,revisionType=COMMIT_ID,revisionValue=<sha> \
+#     --variables name=RELEASE,value=<release>
+# Approvers need the policy in the `approver_policy_arns` output.
 
 # Optional: notify approvers
 # approval_notification_topic_arn = "arn:aws:sns:<region>:<account>:<topic>"
@@ -33,11 +41,12 @@ environments = {
 # allowed_account_ids = ["<12-digit account id>"]
 
 # Encryption: by default the stack creates a customer-managed KMS key for build logs,
-# CodeBuild and the artifact store. To use your own key instead (its key policy must
-# allow logs.<region>.amazonaws.com, see infra/README.md):
+# CodeBuild, the artifact store and the promotions table. To use your own key instead
+# (its key policy must allow logs.<region>.amazonaws.com, see infra/README.md):
 # kms_key_arn = "arn:aws:kms:<region>:<account>:key/<key id>"
 # or AWS-managed keys only:
 # create_kms_key = false
 
 # Test-account convenience:
 # force_destroy_buckets = true
+# deletion_protection   = false # lets 'terraform destroy' delete the promotions table

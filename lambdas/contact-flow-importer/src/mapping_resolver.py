@@ -37,14 +37,16 @@ cover logic split across files::
     class MappingResolver(ResourceLoadersMixin, MappingStorageMixin, MetadataRepairMixin,
                           DataTableResolverMixin, ModuleProcessorMixin, StubBuilderMixin)
 
+Override ARNs are confined to the target: its partition, Region and instance,
+and its account or one in ``ALLOWED_OVERRIDE_ACCOUNTS``; anything else is
+ignored with a WARNING and the normal unresolved handling applies.
+
 Public interface:
   - resolve_arns                       : (resolved_content, replacements) for one document
   - extract_contact_flow_dependencies  : typed names a document depends on (dependency graph)
-  - write_flow_mapping                 : persist source flow ID -> target ARN
+  - write_flow_mapping                 : persist source flow ID -> target ARN (``contact_flow_id``)
 """
 
-import base64
-import binascii
 import copy
 import json
 import logging
@@ -53,8 +55,9 @@ import re
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from connect_template import decode_key, encode_key
 from data_table_resolver import DataTableResolverMixin
-from mapping_storage import MappingStorageMixin
+from mapping_storage import MACHINE_FLOW_ID_TOKEN, MappingStorageMixin
 from metadata_repair import MetadataRepairMixin
 from module_processor import ModuleProcessorMixin
 from resource_loaders import ResourceLoadersMixin
@@ -196,24 +199,29 @@ _DISPLAY_KEYS = ("displayName", "text", "name", "label")
 _PROMPT_META_KEYS = ("prompt", "promptName", "audioPrompt", "PromptId")
 
 
+#: Region prefix -> ARN partition (everything else is ``aws``).
+_PARTITION_BY_REGION_PREFIX = (
+    ("cn-", "aws-cn"),
+    ("us-gov-", "aws-us-gov"),
+    ("us-isob-", "aws-iso-b"),
+    ("us-iso-", "aws-iso"),
+    ("eu-isoe-", "aws-iso-e"),
+    ("us-isof-", "aws-iso-f"),
+)
+_ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
+
+
 # ==========================================================================
 # Module-level helpers (4)
 # ==========================================================================
 def _b64_decode(encoded: str) -> Optional[str]:
     """Decode the exporter's Terraform/SSM-safe base64; None on failure (never raises)."""
-    if not isinstance(encoded, str) or not encoded:
-        return None
-    raw = encoded.replace("_eq_", "=").replace("_plus_", "+").replace("_slash_", "/")
-    try:
-        return base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        return None
+    return decode_key(encoded)
 
 
 def _b64_encode(value: str) -> str:
     """Encode ``value`` exactly as the exporter does (``=``/``+``/``/`` made safe)."""
-    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-    return encoded.replace("=", "_eq_").replace("+", "_plus_").replace("/", "_slash_")
+    return encode_key(value)
 
 
 def _env_flag(raw: Optional[str], default: bool) -> bool:
@@ -652,6 +660,14 @@ class MappingResolver(
           resolved ARN used. A name that does not exist is reported, not
           silently passed through as an invalid "ARN".
 
+        A value ARN must also belong to the target's partition and Region and
+        to the target account or one listed in ``ALLOWED_OVERRIDE_ACCOUNTS``
+        (``_override_out_of_scope``): a prod flow must never be pointed at a
+        dev Lambda by a copied mapping. A raw source flow UUID is resolved
+        from the importer's own records (``contact_flow_id``) first; those and
+        UUID-keyed ``contact_flow`` entries are used only while the target
+        flow they name still exists.
+
         Args:
             token: placeholder token (``queue``, ``lambda``, ...).
             key: decoded placeholder key (normally the source resource name).
@@ -659,11 +675,27 @@ class MappingResolver(
         Returns:
             The override value, or None when no usable override exists.
         """
+        if token == "contact_flow" and _is_uuid(key):
+            recorded = self.get_override(MACHINE_FLOW_ID_TOKEN, key)
+            if recorded is not None and self._usable_flow_mapping(key, recorded, MACHINE_FLOW_ID_TOKEN):
+                self._report["overrides"].append({"token": token, "key": key, "value": recorded, "via": "recorded"})
+                logger.info("Recorded flow mapping used for source flow %s -> %s", key, recorded)
+                self._trace_resolution(token, key, "recorded-mapping", recorded)
+                return recorded
         for candidate in self._name_candidates(key):
             value = self.get_override(token, candidate)
             if value is None:
                 continue
             if self._validate_override_value(token, value):
+                out_of_scope = self._override_out_of_scope(token, value)
+                if out_of_scope:
+                    message = f"override for {token} {key!r} ignored: {out_of_scope} ({value!r})"
+                    logger.warning(message)
+                    self._report["warnings"].append(message)
+                    continue
+                if token == "contact_flow" and _is_uuid(candidate):
+                    if not self._usable_flow_mapping(candidate, value, token):
+                        continue
                 self._report["overrides"].append({"token": token, "key": key, "value": value})
                 logger.info("Override used for %s %r -> %s", token, key, value)
                 self._trace_resolution(token, key, "override", value)
@@ -701,6 +733,85 @@ class MappingResolver(
         if token in _EXTERNAL_BY_ID or token == "lex_bot_alias":
             return value.startswith("arn:")
         return True
+
+    def _target_partition(self) -> str:
+        """ARN partition of the target Region (``aws``, ``aws-cn``, ``aws-us-gov``, ...)."""
+        for prefix, partition in _PARTITION_BY_REGION_PREFIX:
+            if (self.region or "").startswith(prefix):
+                return partition
+        return "aws"
+
+    def _allowed_override_accounts(self) -> Set[str]:
+        """The target account plus ``ALLOWED_OVERRIDE_ACCOUNTS`` (comma separated, read at call time).
+
+        Entries that are not 12-digit account IDs are ignored with a warning:
+        a typo must narrow what is allowed, never widen it.
+        """
+        allowed = {self._get_account_id()}
+        for raw in os.environ.get("ALLOWED_OVERRIDE_ACCOUNTS", "").split(","):
+            account = raw.strip()
+            if not account:
+                continue
+            if _ACCOUNT_ID_RE.match(account):
+                allowed.add(account)
+            else:
+                logger.warning("ALLOWED_OVERRIDE_ACCOUNTS entry %r is not a 12-digit account ID; ignored", account)
+        return allowed
+
+    def _override_out_of_scope(self, token: str, value: str) -> Optional[str]:
+        """Why an override value may not be used in this target, or None when it may.
+
+        Only ARNs are checked (a bare module / Data Table UUID or a renamed
+        NAME is looked up in the target itself). Partition and Region must be
+        the target's (global ARNs such as S3 buckets carry no Region), the
+        account must be the target's or allowed by ``ALLOWED_OVERRIDE_ACCOUNTS``
+        (AWS-managed views use the account ``aws``), and an instance-scoped
+        Connect ARN must name the target instance - Connect cannot reach
+        another instance's resources at runtime.
+        """
+        if not isinstance(value, str) or not value.startswith("arn:"):
+            return None
+        parts = value.split(":", 5)
+        if len(parts) < 6:
+            return "not a complete ARN"
+        _arn, partition, service, region, account, resource = parts
+        if partition != self._target_partition():
+            return f"partition {partition} is not the target's {self._target_partition()}"
+        if region and region != self.region:
+            return f"region {region} is not the target region {self.region}"
+        if account == "aws" and token in ("view", "aws_view") and service == "connect":
+            return None
+        if account and account not in self._allowed_override_accounts():
+            return f"account {account} is neither the target account nor in ALLOWED_OVERRIDE_ACCOUNTS"
+        if service == "connect" and resource.startswith("instance/"):
+            instance = resource.split("/", 2)[1] if resource.count("/") >= 1 else ""
+            if instance.lower() != self.instance_id.lower():
+                return f"instance {instance} is not the target instance {self.instance_id}"
+        return None
+
+    def _usable_flow_mapping(self, source_id: str, value: str, namespace: str) -> bool:
+        """True when a UUID-keyed flow mapping still names a live flow of the target instance.
+
+        These records are written by the importer itself and go stale when
+        the target flow is deleted or the instance is rebuilt; a stale ARN
+        would import a flow that transfers into nothing.
+        """
+        out_of_scope = self._override_out_of_scope("contact_flow", value) if value.startswith("arn:") else None
+        flow_id = value.split("/contact-flow/", 1)[1].split(":", 1)[0] if "/contact-flow/" in value else ""
+        live_ids = {
+            (variant.get("id") or "").lower()
+            for entry in self._load_connect_flows().values()
+            for variant in ((entry.get("by_type") or {}).values() or [entry])
+        }
+        if not out_of_scope and flow_id and flow_id.lower() in live_ids:
+            return True
+        message = (
+            f"{namespace} mapping for source flow {source_id} -> {value!r} is stale "
+            f"({out_of_scope or 'no such flow in the target'}); ignored"
+        )
+        logger.warning(message)
+        self._report["warnings"].append(message)
+        return False
 
     # ======================================================================
     # Dummy builders (resolution step 3) - one per ARN shape
@@ -2244,25 +2355,31 @@ class MappingResolver(
         return found
 
     def write_flow_mapping(self, flow_id: str, flow_arn: str) -> bool:
-        """Persist ``source flow ID -> target flow ARN`` in the mapping store.
+        """Persist ``source flow ID -> target flow ARN`` in the mapping store (namespace ``contact_flow_id``).
 
         Lets a later run resolve raw source flow UUIDs (non-strict exports of
-        flows outside this batch) through the override step. Returns False
-        (never raises) when the store is not configured or the write fails.
+        flows outside this batch) through the override step. The record is
+        kept apart from operators' ``contact_flow`` overrides and is checked
+        against the live target before use (``_usable_flow_mapping``).
+        Returns False (never raises) when the store is not configured or the
+        write fails; an identical record already stored is not rewritten.
 
         Args:
             flow_id: SOURCE flow UUID (from the exporter payload).
             flow_arn: TARGET flow ARN.
 
         Returns:
-            True when the mapping was persisted.
+            True when the mapping is persisted.
         """
         if not flow_id or not flow_arn:
             return False
         if self.mapping_storage == "connect_data_table" and not self.mapping_data_table_name:
             logger.debug("Mapping store not configured; flow mapping %s not persisted", flow_id)
             return False
-        written = self._write_mapping("contact_flow", flow_id, flow_arn)
+        if self.get_override(MACHINE_FLOW_ID_TOKEN, flow_id) == flow_arn:
+            logger.debug("Flow mapping %s -> %s already recorded", flow_id, flow_arn)
+            return True
+        written = self._write_mapping(MACHINE_FLOW_ID_TOKEN, flow_id, flow_arn)
         if written:
             logger.info("Recorded flow mapping %s -> %s in %s", flow_id, flow_arn, self.mapping_storage)
         return written

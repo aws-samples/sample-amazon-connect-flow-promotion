@@ -39,6 +39,8 @@ build() {
   # utils/ (importer) is the only sub-package. Tests and caches are excluded.
   (cd "$pkg/src" && rsync -a --prune-empty-dirs \
      --exclude 'tests/' --exclude '__pycache__/' --include '*/' --include '*.py' --exclude '*' ./ "$stage/")
+  # Shared template contract and metrics helper (lambdas/shared), at the ZIP root.
+  (cd "$ROOT/lambdas/shared" && rsync -a --exclude 'tests/' --exclude '__pycache__/' --include '*.py' --exclude '*' ./ "$stage/")
   if [ -d "$pkg/src/certs" ]; then
     cp -R "$pkg/src/certs" "$stage/"
   fi

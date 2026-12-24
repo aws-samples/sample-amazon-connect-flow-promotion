@@ -37,5 +37,12 @@ resource "terraform_data" "instance_inputs" {
       condition     = !var.enable_s3_import_trigger || local.same_account_and_region
       error_message = "enable_s3_import_trigger needs the export bucket in this account and region (S3 cannot invoke a Lambda elsewhere). Use import_schedule_expression, or invoke the importer manually."
     }
+    # A pipeline environment imports only what the pipeline approved: an S3 or
+    # scheduled import would bypass the approval, and with reserved
+    # concurrency 1 it would also throttle the pipeline's synchronous invoke.
+    precondition {
+      condition     = length(var.pipeline_account_ids) == 0 || (!var.enable_s3_import_trigger && var.import_schedule_expression == null)
+      error_message = "With pipeline_account_ids set, enable_s3_import_trigger must be false and import_schedule_expression null: auto-imports would bypass the pipeline's approval and throttle its synchronous importer invoke (reserved concurrency 1)."
+    }
   }
 }

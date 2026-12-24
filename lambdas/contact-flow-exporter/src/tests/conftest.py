@@ -50,10 +50,12 @@ def connect_arn(segment: str, rid: str, iid: str = IID) -> str:
 
 def _reset_singletons() -> None:
     import bitbucket_publisher
+    import bulk_exporter
     import connect_api_client
     import data_table_resolver
     import flow_exporter
 
+    bulk_exporter._LAMBDA_CLIENT = None
     connect_api_client._CONNECT_CLIENT = None
     connect_api_client._S3_CLIENT = None
     flow_exporter._S3_CLIENT = None
@@ -88,6 +90,14 @@ def _env(monkeypatch, tmp_path):
         "BULK_EXPORT_TRIGGER_NAME",
         "MODULE_BULK_EXPORT_TRIGGER_NAME",
         "VIEW_BULK_EXPORT_TRIGGER_NAME",
+        "CONNECT_INSTANCE_ID",
+        "AWS_LAMBDA_FUNCTION_NAME",
+        "BULK_EXPORT_CONTINUATION",
+        "GIT_PUBLISH_REQUIRED",
+        "ARCHIVE_ROOT",
+        "ARCHIVE_SUPERSEDED_EXPORTS",
+        "METRICS_NAMESPACE",
+        "CODECOMMIT_REPOSITORY",
     ):
         monkeypatch.delenv(var, raising=False)
     # _setup_proxy_environment() writes these at import time; register them so
